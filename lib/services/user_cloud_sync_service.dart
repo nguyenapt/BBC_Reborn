@@ -85,6 +85,7 @@ class UserCloudSyncService {
   Future<void> deleteUserCloudData(String uid) async {
     if (!cloudAvailable || uid.isEmpty) return;
     _pushTimer?.cancel();
+    _pendingPriority = null;
     try {
       await FirebaseDatabase.instance.ref('users/$uid').remove();
     } catch (e) {

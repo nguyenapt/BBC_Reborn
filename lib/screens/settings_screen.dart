@@ -180,6 +180,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _buildThemeSection(),
         const SizedBox(height: 16),
 
+        // Font Size Section
+        _buildFontSizeSection(),
+        const SizedBox(height: 16),
+
         // Cache Section
         _buildCacheSection(),
         const SizedBox(height: 16),
@@ -493,7 +497,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(result.error ?? _languageManager.getText('unknownError')),
+            content: Text(
+              _localizeAuthError(
+                result.error,
+                fallbackKey: 'unknownError',
+              ),
+            ),
             backgroundColor: Colors.red,
           ),
         );
@@ -531,6 +540,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (confirmed == true) {
       await _authService.logout();
       if (!mounted) return;
+      setState(() {});
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(_languageManager.getText('logoutSuccess')),
@@ -575,13 +585,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       result = await _authService.deleteAccount(password: password);
     } catch (e) {
-      result = AuthResult.error('$e');
+      result = AuthResult.error(UserFacingError.message(e));
     }
 
     if (!mounted) return;
     setState(() => _isDeletingAccount = false);
 
     if (result.isSuccess) {
+      setState(() {});
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(_languageManager.getText('deleteAccountSuccess')),
@@ -603,13 +614,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          result.error != null && result.error!.isNotEmpty
-              ? '${_languageManager.getText('deleteAccountFailed')}: ${result.error}'
-              : _languageManager.getText('deleteAccountFailed'),
+          _localizeAuthError(
+            result.error,
+            fallbackKey: 'deleteAccountFailed',
+          ),
         ),
         backgroundColor: Colors.red,
       ),
     );
+  }
+
+  String _localizeAuthError(String? error, {required String fallbackKey}) {
+    if (error == null || error.isEmpty) {
+      return _languageManager.getText(fallbackKey);
+    }
+    final localized = _languageManager.getText(error);
+    // getText trả về chính key nếu thiếu bản dịch.
+    if (localized == error) {
+      return _languageManager.getText(fallbackKey);
+    }
+    return localized;
   }
 
   Future<String?> _promptPasswordForDelete() async {
@@ -1119,6 +1143,78 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: Text(_languageManager.getThemeName(theme)),
                     );
                   }).toList(),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFontSizeSection() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.text_fields,
+                  color: Theme.of(context).colorScheme.secondary,
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  _languageManager.getText('fontSize'),
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Text(
+              _languageManager.getText('selectFontSize'),
+              style: TextStyle(
+                fontSize: 14,
+                color: Colors.grey[600],
+              ),
+            ),
+            const SizedBox(height: 12),
+            ListenableBuilder(
+              listenable: _languageManager,
+              builder: (context, child) {
+                final current = _languageManager.currentFontSize;
+                final scale = _languageManager.textScaleFactor;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: ['small', 'normal', 'large'].map((size) {
+                        final selected = current == size;
+                        return ChoiceChip(
+                          label: Text(_languageManager.getFontSizeName(size)),
+                          selected: selected,
+                          onSelected: (_) {
+                            _languageManager.changeFontSize(size);
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'The BBC Learning English podcast helps you improve.',
+                      style: TextStyle(
+                        fontSize: 14 * scale,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
                 );
               },
             ),

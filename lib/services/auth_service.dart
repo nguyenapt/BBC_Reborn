@@ -69,7 +69,7 @@ class AuthService extends ChangeNotifier {
 
   Future<AuthResult> loginWithEmail(String email, String password) async {
     if (!_useFirebaseAuth) {
-      return AuthResult.error('Đăng nhập cloud chỉ khả dụng trên Android/iOS');
+      return AuthResult.error('authCloudUnavailable');
     }
 
     try {
@@ -79,7 +79,7 @@ class AuthService extends ChangeNotifier {
       );
       final user = credential.user;
       if (user == null) {
-        return AuthResult.error('Đăng nhập thất bại');
+        return AuthResult.error('authLoginFailed');
       }
       _applyFirebaseUser(user);
       await _cacheUserDisplay(user);
@@ -98,17 +98,17 @@ class AuthService extends ChangeNotifier {
     String name,
   ) async {
     if (!_useFirebaseAuth) {
-      return AuthResult.error('Đăng ký cloud chỉ khả dụng trên Android/iOS');
+      return AuthResult.error('authCloudUnavailable');
     }
 
     if (!_isValidEmail(email)) {
-      return AuthResult.error('Email không hợp lệ');
+      return AuthResult.error('authInvalidEmail');
     }
     if (password.length < 6) {
-      return AuthResult.error('Mật khẩu phải có ít nhất 6 ký tự');
+      return AuthResult.error('passwordMinLength');
     }
     if (name.trim().isEmpty) {
-      return AuthResult.error('Tên không được để trống');
+      return AuthResult.error('nameRequired');
     }
 
     try {
@@ -119,7 +119,7 @@ class AuthService extends ChangeNotifier {
       );
       final user = credential.user;
       if (user == null) {
-        return AuthResult.error('Đăng ký thất bại');
+        return AuthResult.error('authRegisterFailed');
       }
       await user.updateDisplayName(name.trim());
       await user.reload();
@@ -130,7 +130,7 @@ class AuthService extends ChangeNotifier {
         await UserCloudSyncService().syncOnLogin(refreshed.uid);
         return AuthResult.success(_currentUser!);
       }
-      return AuthResult.error('Đăng ký thất bại');
+      return AuthResult.error('authRegisterFailed');
     } on fb.FirebaseAuthException catch (e) {
       return AuthResult.error(_mapFirebaseAuthError(e));
     } catch (e) {
@@ -140,13 +140,13 @@ class AuthService extends ChangeNotifier {
 
   Future<AuthResult> loginWithGoogle() async {
     if (!_useFirebaseAuth) {
-      return AuthResult.error('Đăng nhập Google chỉ khả dụng trên Android/iOS');
+      return AuthResult.error('authCloudUnavailable');
     }
 
     try {
       final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
       if (googleUser == null) {
-        return AuthResult.error('Đăng nhập bị hủy');
+        return AuthResult.error('authLoginCancelled');
       }
 
       final GoogleSignInAuthentication googleAuth =
@@ -160,7 +160,7 @@ class AuthService extends ChangeNotifier {
           await fb.FirebaseAuth.instance.signInWithCredential(credential);
       final user = userCredential.user;
       if (user == null) {
-        return AuthResult.error('Đăng nhập Google thất bại');
+        return AuthResult.error('authGoogleFailed');
       }
 
       _applyFirebaseUser(user);
@@ -276,12 +276,12 @@ class AuthService extends ChangeNotifier {
   /// trả về [requiresRecentLoginCode] để UI hỏi mật khẩu rồi gọi lại.
   Future<AuthResult> deleteAccount({String? password}) async {
     if (!_useFirebaseAuth) {
-      return AuthResult.error('Xóa tài khoản chỉ khả dụng trên Android/iOS');
+      return AuthResult.error('authDeleteUnavailable');
     }
 
     final user = fb.FirebaseAuth.instance.currentUser;
     if (user == null) {
-      return AuthResult.error('Bạn chưa đăng nhập');
+      return AuthResult.error('authNotLoggedIn');
     }
 
     final uid = user.uid;
@@ -322,7 +322,7 @@ class AuthService extends ChangeNotifier {
 
         final refreshed = fb.FirebaseAuth.instance.currentUser;
         if (refreshed == null) {
-          return AuthResult.error('Xác thực lại thất bại');
+          return AuthResult.error('authReauthFailed');
         }
 
         // RTDB có thể đã bị xóa ở lần thử trước — gọi lại an toàn.
@@ -334,20 +334,19 @@ class AuthService extends ChangeNotifier {
       return AuthResult.success(null);
     } on SignInWithAppleAuthorizationException catch (e) {
       if (e.code == AuthorizationErrorCode.canceled) {
-        return AuthResult.error('Đăng nhập bị hủy');
+        return AuthResult.error('authLoginCancelled');
       }
-      return AuthResult.error('Lỗi xác thực Apple: ${e.message}');
+      return AuthResult.error(UserFacingError.message(e));
     } on fb.FirebaseAuthException catch (e) {
       return AuthResult.error(_mapFirebaseAuthError(e));
     } catch (e) {
       debugPrint('Delete account error: $e');
-      return AuthResult.error('Lỗi xóa tài khoản: $e');
+      return AuthResult.error(UserFacingError.message(e));
     }
   }
 
   String _primaryProvider(fb.User user) {
-    if (_currentUser?.provider != null &&
-        _currentUser!.provider.isNotEmpty) {
+    if (_currentUser?.provider != null && _currentUser!.provider.isNotEmpty) {
       return _currentUser!.provider;
     }
     if (user.providerData.isEmpty) return 'firebase';
@@ -362,9 +361,7 @@ class AuthService extends ChangeNotifier {
     try {
       final isAvailable = await SignInWithApple.isAvailable();
       if (!isAvailable) {
-        return AuthResult.error(
-          'Sign in with Apple không khả dụng trên thiết bị này',
-        );
+        return AuthResult.error('authCloudUnavailable');
       }
 
       final rawNonce = _generateNonce();
@@ -379,7 +376,7 @@ class AuthService extends ChangeNotifier {
 
       final idToken = appleCredential.identityToken;
       if (idToken == null) {
-        return AuthResult.error('Không nhận được token từ Apple');
+        return AuthResult.error('authGenericError');
       }
 
       final oauthCredential = fb.OAuthProvider('apple.com').credential(
@@ -406,13 +403,13 @@ class AuthService extends ChangeNotifier {
       return AuthResult.success(null);
     } on SignInWithAppleAuthorizationException catch (e) {
       if (e.code == AuthorizationErrorCode.canceled) {
-        return AuthResult.error('Đăng nhập bị hủy');
+        return AuthResult.error('authLoginCancelled');
       }
-      return AuthResult.error('Lỗi xác thực Apple: ${e.message}');
+      return AuthResult.error(UserFacingError.message(e));
     } on fb.FirebaseAuthException catch (e) {
       return AuthResult.error(_mapFirebaseAuthError(e));
     } catch (e) {
-      return AuthResult.error('Lỗi xóa tài khoản Apple: $e');
+      return AuthResult.error(UserFacingError.message(e));
     }
   }
 
@@ -425,7 +422,7 @@ class AuthService extends ChangeNotifier {
       if (provider == 'email') {
         final email = user.email;
         if (email == null || email.isEmpty) {
-          return AuthResult.error('Không tìm thấy email tài khoản');
+          return AuthResult.error('authEmailMissing');
         }
         if (password == null || password.isEmpty) {
           return AuthResult.error(requiresRecentLoginCode);
@@ -442,11 +439,11 @@ class AuthService extends ChangeNotifier {
         await _googleSignIn.signOut();
         final googleUser = await _googleSignIn.signIn();
         if (googleUser == null) {
-          return AuthResult.error('Đăng nhập bị hủy');
+          return AuthResult.error('authLoginCancelled');
         }
         final googleAuth = await googleUser.authentication;
         if (googleAuth.idToken == null) {
-          return AuthResult.error('Không lấy được idToken Google');
+          return AuthResult.error('authGoogleTokenFailed');
         }
         final credential = fb.GoogleAuthProvider.credential(
           accessToken: googleAuth.accessToken,
@@ -456,11 +453,11 @@ class AuthService extends ChangeNotifier {
         return AuthResult.success(_currentUser);
       }
 
-      return AuthResult.error('Không hỗ trợ xác thực lại cho nhà cung cấp này');
+      return AuthResult.error('authReauthUnsupported');
     } on fb.FirebaseAuthException catch (e) {
       return AuthResult.error(_mapFirebaseAuthError(e));
     } catch (e) {
-      return AuthResult.error('Lỗi xác thực lại: $e');
+      return AuthResult.error(UserFacingError.message(e));
     }
   }
 
@@ -526,27 +523,28 @@ class AuthService extends ChangeNotifier {
     return sha256.convert(bytes).toString();
   }
 
+  /// Trả về key l10n (hoặc [requiresRecentLoginCode]) — UI gọi LanguageManager.getText.
   String _mapFirebaseAuthError(fb.FirebaseAuthException e) {
     switch (e.code) {
       case 'user-not-found':
-        return 'Tài khoản không tồn tại';
+        return 'authUserNotFound';
       case 'wrong-password':
       case 'invalid-credential':
-        return 'Email hoặc mật khẩu không đúng';
+        return 'authWrongPassword';
       case 'email-already-in-use':
-        return 'Email đã được sử dụng';
+        return 'authEmailInUse';
       case 'weak-password':
-        return 'Mật khẩu quá yếu';
+        return 'authWeakPassword';
       case 'invalid-email':
-        return 'Email không hợp lệ';
+        return 'authInvalidEmail';
       case 'user-disabled':
-        return 'Tài khoản đã bị vô hiệu hóa';
+        return 'authUserDisabled';
       case 'too-many-requests':
-        return 'Quá nhiều lần thử. Vui lòng thử lại sau';
+        return 'authTooManyRequests';
       case 'requires-recent-login':
         return requiresRecentLoginCode;
       default:
-        return e.message ?? 'Lỗi xác thực (${e.code})';
+        return 'authGenericError';
     }
   }
 
