@@ -631,6 +631,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final localized = _languageManager.getText(error);
     // getText trả về chính key nếu thiếu bản dịch.
     if (localized == error) {
+      // Giữ message freeform (vd. lỗi Apple chi tiết) — không nuốt thành fallback.
+      final looksLikeL10nKey = RegExp(r'^[a-z][a-zA-Z0-9]*$').hasMatch(error);
+      if (!looksLikeL10nKey) {
+        return error;
+      }
       return _languageManager.getText(fallbackKey);
     }
     return localized;

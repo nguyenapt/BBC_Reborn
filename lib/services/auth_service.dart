@@ -178,13 +178,16 @@ class AuthService extends ChangeNotifier {
   /// Sign in with Apple — primarily for iOS (App Store Guideline 4.8).
   Future<AuthResult> loginWithApple() async {
     if (!_useFirebaseAuth) {
-      return AuthResult.error('Đăng nhập Apple chỉ khả dụng trên Android/iOS');
+      return AuthResult.error('authCloudUnavailable');
     }
 
     try {
       final isAvailable = await SignInWithApple.isAvailable();
       if (!isAvailable) {
-        return AuthResult.error('Sign in with Apple không khả dụng trên thiết bị này');
+        // Message riêng SIWA (không dùng authCloudUnavailable — đang trên iOS).
+        return AuthResult.error(
+          'Sign in with Apple không khả dụng trên thiết bị này',
+        );
       }
 
       final rawNonce = _generateNonce();
@@ -213,7 +216,7 @@ class AuthService extends ChangeNotifier {
           await fb.FirebaseAuth.instance.signInWithCredential(oauthCredential);
       final user = userCredential.user;
       if (user == null) {
-        return AuthResult.error('Đăng nhập Apple thất bại');
+        return AuthResult.error('authLoginFailed');
       }
 
       // Apple chỉ trả tên lần đăng nhập đầu; lưu luôn nếu có.
@@ -236,7 +239,7 @@ class AuthService extends ChangeNotifier {
       return AuthResult.success(_currentUser!);
     } on SignInWithAppleAuthorizationException catch (e) {
       if (e.code == AuthorizationErrorCode.canceled) {
-        return AuthResult.error('Đăng nhập bị hủy');
+        return AuthResult.error('authLoginCancelled');
       }
       debugPrint('Apple Sign-In Error: $e');
       return AuthResult.error('Lỗi đăng nhập Apple: ${e.message}');
@@ -244,7 +247,7 @@ class AuthService extends ChangeNotifier {
       return AuthResult.error(_mapFirebaseAuthError(e));
     } catch (e) {
       debugPrint('Apple Sign-In Error: $e');
-      return AuthResult.error('Lỗi đăng nhập Apple: $e');
+      return AuthResult.error(UserFacingError.message(e));
     }
   }
 
@@ -336,7 +339,7 @@ class AuthService extends ChangeNotifier {
       if (e.code == AuthorizationErrorCode.canceled) {
         return AuthResult.error('authLoginCancelled');
       }
-      return AuthResult.error(UserFacingError.message(e));
+      return AuthResult.error('Lỗi xác thực Apple: ${e.message}');
     } on fb.FirebaseAuthException catch (e) {
       return AuthResult.error(_mapFirebaseAuthError(e));
     } catch (e) {
@@ -361,7 +364,9 @@ class AuthService extends ChangeNotifier {
     try {
       final isAvailable = await SignInWithApple.isAvailable();
       if (!isAvailable) {
-        return AuthResult.error('authCloudUnavailable');
+        return AuthResult.error(
+          'Sign in with Apple không khả dụng trên thiết bị này',
+        );
       }
 
       final rawNonce = _generateNonce();
@@ -376,7 +381,7 @@ class AuthService extends ChangeNotifier {
 
       final idToken = appleCredential.identityToken;
       if (idToken == null) {
-        return AuthResult.error('authGenericError');
+        return AuthResult.error('Không nhận được token từ Apple');
       }
 
       final oauthCredential = fb.OAuthProvider('apple.com').credential(
@@ -386,6 +391,7 @@ class AuthService extends ChangeNotifier {
       );
       await user.reauthenticateWithCredential(oauthCredential);
 
+      // RTDB chỉ xóa sau re-auth OK — user hủy sheet sẽ không mất data.
       await UserCloudSyncService().deleteUserCloudData(uid);
 
       if (appleCredential.authorizationCode.isNotEmpty) {
@@ -405,11 +411,11 @@ class AuthService extends ChangeNotifier {
       if (e.code == AuthorizationErrorCode.canceled) {
         return AuthResult.error('authLoginCancelled');
       }
-      return AuthResult.error(UserFacingError.message(e));
+      return AuthResult.error('Lỗi xác thực Apple: ${e.message}');
     } on fb.FirebaseAuthException catch (e) {
       return AuthResult.error(_mapFirebaseAuthError(e));
     } catch (e) {
-      return AuthResult.error(UserFacingError.message(e));
+      return AuthResult.error('Lỗi xóa tài khoản Apple: $e');
     }
   }
 

@@ -332,6 +332,11 @@ class _AuthDialogState extends State<AuthDialog> {
     }
     final localized = _languageManager.getText(error);
     if (localized == error) {
+      // Giữ message freeform (vd. lỗi Apple chi tiết).
+      final looksLikeL10nKey = RegExp(r'^[a-z][a-zA-Z0-9]*$').hasMatch(error);
+      if (!looksLikeL10nKey) {
+        return error;
+      }
       return _languageManager.getText('unknownError');
     }
     return localized;
