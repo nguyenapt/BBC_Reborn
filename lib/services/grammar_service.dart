@@ -4,8 +4,16 @@ import 'package:http/http.dart' as http;
 import '../models/grammar.dart';
 import '../utils/debug_source_log.dart';
 import 'api_daily_cache_keys.dart';
+import 'list_cache_policy.dart';
 import 'local_database_service.dart';
 import 'web_api_daily_cache.dart';
+
+class CachedGrammarList {
+  final List<Grammar> grammars;
+  final DateTime? fetchedAt;
+
+  const CachedGrammarList(this.grammars, this.fetchedAt);
+}
 
 class GrammarService {
   static const String _baseUrl = 'https://bbc-listening-english.firebaseio.com';
@@ -13,45 +21,42 @@ class GrammarService {
 
   final LocalDatabaseService _apiCacheDb = LocalDatabaseService();
 
-  bool _isFetchedToday(DateTime? lastFetched) {
-    if (lastFetched == null) return false;
-    final now = DateTime.now();
-    return now.year == lastFetched.year &&
-        now.month == lastFetched.month &&
-        now.day == lastFetched.day;
-  }
-
-  /// Lấy danh sách tất cả grammars (tối đa một lần tải [HomePage/Grammar.json] mỗi ngày).
-  Future<List<Grammar>> getAllGrammars() async {
+  /// Bản grammar đã lưu, kể cả khi cũ hơn 6 giờ.
+  Future<CachedGrammarList?> readCachedGrammars() async {
+    final key = ApiDailyCacheKeys.grammarList;
     try {
-      final key = ApiDailyCacheKeys.grammarList;
-
       if (kIsWeb) {
-        final webCached = await WebApiDailyCache.getPayload(key);
-        if (webCached != null && webCached.isNotEmpty) {
-          debugLogDataSource('GrammarList', 'Web SharedPreferences daily cache HIT');
-          return parseGrammarsFromJsonString(webCached);
-        }
-        debugLogDataSource('GrammarList', 'Web: RTDB REST (cold day)');
-        final response = await http.get(
-          Uri.parse('$_baseUrl/$_grammarPath.json'),
-          headers: {'Accept': 'application/json'},
-        );
-        if (response.statusCode == 200) {
-          await WebApiDailyCache.putPayload(key, response.body);
-          return parseGrammarsFromJsonString(response.body);
-        }
-        throw Exception('Failed to load grammars: ${response.statusCode}');
+        final entry = await WebApiDailyCache.readEntry(key);
+        if (entry == null) return null;
+        final grammars = parseGrammarsFromJsonString(entry.payload);
+        if (grammars.isEmpty) return null;
+        return CachedGrammarList(grammars, entry.fetchedAt);
       }
-
       final lastFetched = await _apiCacheDb.getApiDailyLastFetched(key);
       final cached = await _apiCacheDb.getApiDailyCachePayload(key);
-      if (_isFetchedToday(lastFetched) && cached != null && cached.isNotEmpty) {
+      if (cached == null || cached.isEmpty) return null;
+      final grammars = parseGrammarsFromJsonString(cached);
+      if (grammars.isEmpty) return null;
+      return CachedGrammarList(grammars, lastFetched);
+    } catch (e) {
+      print('readCachedGrammars failed: $e');
+      return null;
+    }
+  }
+
+  /// [forceRefresh] bỏ qua mốc 6 giờ. Lỗi mạng khi không ép tải: trả cache cũ.
+  Future<List<Grammar>> getAllGrammars({bool forceRefresh = false}) async {
+    try {
+      final key = ApiDailyCacheKeys.grammarList;
+      final cached = await readCachedGrammars();
+      if (!forceRefresh &&
+          cached != null &&
+          ListCachePolicy.isFresh(cached.fetchedAt)) {
         debugLogDataSource(
           'GrammarList',
-          'SQLite api_daily_cache (key=$key, fetched today) — skip RTDB',
+          'cache fresh (<${ListCachePolicy.maxAge.inHours}h) — skip RTDB',
         );
-        return parseGrammarsFromJsonString(cached);
+        return cached.grammars;
       }
 
       debugLogDataSource('GrammarList', 'RTDB REST GET .../HomePage/Grammar.json');
@@ -61,11 +66,19 @@ class GrammarService {
       );
 
       if (response.statusCode == 200) {
-        await _apiCacheDb.upsertApiDailyCache(key, response.body, DateTime.now());
+        if (kIsWeb) {
+          await WebApiDailyCache.putPayload(key, response.body);
+        } else {
+          await _apiCacheDb.upsertApiDailyCache(key, response.body, DateTime.now());
+        }
         return parseGrammarsFromJsonString(response.body);
       }
       throw Exception('Failed to load grammars: ${response.statusCode}');
     } catch (e) {
+      if (!forceRefresh) {
+        final cached = await readCachedGrammars();
+        if (cached != null) return cached.grammars;
+      }
       throw Exception('Error fetching grammars: $e');
     }
   }

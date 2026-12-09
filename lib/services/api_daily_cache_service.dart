@@ -2,7 +2,8 @@ import '../models/episode.dart';
 import '../utils/debug_source_log.dart';
 import 'firebase_service.dart';
 
-/// Tái dùng [FirebaseService.getHomePageData] (cache tối đa một lần/ngày) cho favourites.
+/// Tái dùng [FirebaseService.getHomePageData] cho favourites.
+/// Bản còn mới dưới 6 giờ không gọi thêm RTDB.
 ///
 /// Theo dõi chi phí: Firebase Console → Realtime Database → Usage (downloaded GB);
 /// Google Cloud Billing → filter SKU Storage egress sau khi triển khai.

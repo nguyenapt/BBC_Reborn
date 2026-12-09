@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 import '../models/saved_grammar_item.dart';
+import 'admob_service.dart';
 
 class ReviewReminderService {
   static final ReviewReminderService _instance =
@@ -58,6 +59,7 @@ class ReviewReminderService {
   Future<bool> requestNotificationPermission() async {
     if (kIsWeb) return false;
     if (!Platform.isAndroid && !Platform.isIOS) return false;
+    AdMobService().suppressAppOpenOnNextResume();
     final status = await Permission.notification.request();
     return status.isGranted;
   }

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import '../models/episode.dart';
 import '../utils/debug_source_log.dart';
 import 'firebase_service.dart';
+import 'list_cache_policy.dart';
 import 'local_database_service.dart';
 
 class EpisodeCacheService {
@@ -11,7 +12,21 @@ class EpisodeCacheService {
 
   final LocalDatabaseService _db = LocalDatabaseService();
 
-  Future<List<Episode>> getCategoryEpisodes(String category, int year) async {
+  Future<List<Episode>> readCachedCategoryEpisodes(String category, int year) async {
+    if (kIsWeb) return const [];
+    return _db.getEpisodesByCategoryYear(category, year);
+  }
+
+  Future<DateTime?> categoryFetchedAt(String category, int year) async {
+    if (kIsWeb) return null;
+    return _db.getCategoryLastFetched(category, year);
+  }
+
+  Future<List<Episode>> getCategoryEpisodes(
+    String category,
+    int year, {
+    bool forceRefresh = false,
+  }) async {
     if (kIsWeb) {
       debugLogDataSource(
         'Category',
@@ -22,39 +37,42 @@ class EpisodeCacheService {
 
     final cached = await _db.getEpisodesByCategoryYear(category, year);
     final lastFetched = await _db.getCategoryLastFetched(category, year);
-    final fetchedToday = _isFetchedToday(lastFetched);
+    final fresh = !forceRefresh &&
+        cached.isNotEmpty &&
+        ListCachePolicy.isFresh(lastFetched);
 
-    if (cached.isNotEmpty && fetchedToday) {
+    if (fresh) {
       debugLogDataSource(
         'Category',
-        '$category/$year | SQLite episodes (fetched today) — skip RTDB',
+        '$category/$year | SQLite episodes (fresh <${ListCachePolicy.maxAge.inHours}h) — skip RTDB',
       );
       return cached;
     }
 
-    if (!fetchedToday) {
-      try {
-        debugLogDataSource(
-          'Category',
-          '$category/$year | RTDB REST GET .../$category/$year.json',
-        );
-        final apiEpisodes = await FirebaseService.getCategoryData(category, year);
-        // Tránh negative-cache: nếu API trả rỗng (do lỗi mạng/timeout/đang migrate dữ liệu),
-        // không đánh dấu fetchedToday để lần sau còn retry.
-        if (apiEpisodes.isNotEmpty) {
-          await _db.insertEpisodesIfMissing(category, year, apiEpisodes);
-          await _db.upsertCategoryFetch(category, year, DateTime.now());
-        }
-      } catch (e) {
-        debugPrint('Error fetching category $category/$year: $e');
+    try {
+      debugLogDataSource(
+        'Category',
+        '$category/$year | RTDB REST GET .../$category/$year.json',
+      );
+      final apiEpisodes = await FirebaseService.getCategoryData(category, year);
+      // Response rỗng không đánh dấu đã tải, để lần sau còn thử lại.
+      // insert (ignore) thêm episode mới, không ghi đè hàng cũ (giữ transcript).
+      if (apiEpisodes.isNotEmpty) {
+        await _db.insertEpisodesIfMissing(category, year, apiEpisodes);
+        await _db.upsertCategoryFetch(category, year, DateTime.now());
       }
+    } catch (e) {
+      debugPrint('Error fetching category $category/$year: $e');
     }
 
     final refreshed = await _db.getEpisodesByCategoryYear(category, year);
     return refreshed.isNotEmpty ? refreshed : cached;
   }
 
-  Future<List<Episode>> getCategoryEpisodesWithoutYear(String category) async {
+  Future<List<Episode>> getCategoryEpisodesWithoutYear(
+    String category, {
+    bool forceRefresh = false,
+  }) async {
     if (kIsWeb) {
       debugLogDataSource(
         'Category',
@@ -66,32 +84,30 @@ class EpisodeCacheService {
     final year = LocalDatabaseService.noYear;
     final cached = await _db.getEpisodesByCategoryYear(category, year);
     final lastFetched = await _db.getCategoryLastFetched(category, year);
-    final fetchedToday = _isFetchedToday(lastFetched);
+    final fresh = !forceRefresh &&
+        cached.isNotEmpty &&
+        ListCachePolicy.isFresh(lastFetched);
 
-    if (cached.isNotEmpty && fetchedToday) {
+    if (fresh) {
       debugLogDataSource(
         'Category',
-        '$category (no year) | SQLite episodes (fetched today) — skip RTDB',
+        '$category (no year) | SQLite episodes (fresh <${ListCachePolicy.maxAge.inHours}h) — skip RTDB',
       );
       return cached;
     }
 
-    if (!fetchedToday) {
-      try {
-        debugLogDataSource(
-          'Category',
-          '$category (no year) | RTDB REST GET .../$category.json',
-        );
-        final apiEpisodes = await FirebaseService.getCategoryDataWithoutYear(category);
-        // Tránh negative-cache: nếu API trả rỗng (do lỗi mạng/timeout/đang migrate dữ liệu),
-        // không đánh dấu fetchedToday để lần sau còn retry.
-        if (apiEpisodes.isNotEmpty) {
-          await _db.insertEpisodesIfMissing(category, year, apiEpisodes);
-          await _db.upsertCategoryFetch(category, year, DateTime.now());
-        }
-      } catch (e) {
-        debugPrint('Error fetching category $category: $e');
+    try {
+      debugLogDataSource(
+        'Category',
+        '$category (no year) | RTDB REST GET .../$category.json',
+      );
+      final apiEpisodes = await FirebaseService.getCategoryDataWithoutYear(category);
+      if (apiEpisodes.isNotEmpty) {
+        await _db.insertEpisodesIfMissing(category, year, apiEpisodes);
+        await _db.upsertCategoryFetch(category, year, DateTime.now());
       }
+    } catch (e) {
+      debugPrint('Error fetching category $category: $e');
     }
 
     final refreshed = await _db.getEpisodesByCategoryYear(category, year);
@@ -102,20 +118,31 @@ class EpisodeCacheService {
   Future<List<Episode>> getCategoryEpisodesYearMerged(
     String category, {
     int yearsBack = 1,
+    bool forceRefresh = false,
   }) async {
     final currentYear = DateTime.now().year;
+    final lists = await Future.wait([
+      for (var i = 0; i <= yearsBack; i++)
+        () async {
+          final year = currentYear - i;
+          try {
+            return await getCategoryEpisodes(
+              category,
+              year,
+              forceRefresh: forceRefresh,
+            );
+          } catch (e) {
+            debugPrint('getCategoryEpisodesYearMerged $category/$year: $e');
+            return <Episode>[];
+          }
+        }(),
+    ]);
     final unique = <String, Episode>{};
-    for (var i = 0; i <= yearsBack; i++) {
-      final year = currentYear - i;
-      try {
-        final list = await getCategoryEpisodes(category, year);
-        for (final e in list) {
-          final key =
-              e.id ?? '${e.episodeName}-${e.publishedDate.toIso8601String()}';
-          unique[key] = e;
-        }
-      } catch (e) {
-        debugPrint('getCategoryEpisodesYearMerged $category/$year: $e');
+    for (final list in lists) {
+      for (final e in list) {
+        final key =
+            e.id ?? '${e.episodeName}-${e.publishedDate.toIso8601String()}';
+        unique[key] = e;
       }
     }
     final merged = unique.values.toList()
@@ -125,18 +152,56 @@ class EpisodeCacheService {
 
   /// Slot cố định trên Another Series: hầu hết dùng `/CAT.json`; **BSA** dùng `/BSA/{year}.json`.
   Future<List<Episode>> getAnotherSeriesFixedCategoryEpisodes(
+    String category, {
+    bool forceRefresh = false,
+  }) async {
+    if (category == 'BSA') {
+      return getCategoryEpisodesYearMerged(
+        category,
+        forceRefresh: forceRefresh,
+      );
+    }
+    return getCategoryEpisodesWithoutYear(category, forceRefresh: forceRefresh);
+  }
+
+  Future<List<Episode>> readCachedAnotherSeriesSubEpisodes(
+    String sub, {
+    required bool forHomePage,
+  }) async {
+    if (kIsWeb) return const [];
+    final cacheCategory = forHomePage ? 'AS|home|$sub' : 'AS|list|$sub';
+    return _db.getEpisodesByCollectionKey(cacheCategory);
+  }
+
+  Future<List<Episode>> readCachedAnotherSeriesFixedCategoryEpisodes(
     String category,
   ) async {
     if (category == 'BSA') {
-      return getCategoryEpisodesYearMerged(category);
+      final currentYear = DateTime.now().year;
+      final lists = await Future.wait([
+        readCachedCategoryEpisodes(category, currentYear),
+        readCachedCategoryEpisodes(category, currentYear - 1),
+      ]);
+      final unique = <String, Episode>{};
+      for (final list in lists) {
+        for (final episode in list) {
+          final key = episode.id ??
+              '${episode.episodeName}-${episode.publishedDate.toIso8601String()}';
+          unique[key] = episode;
+        }
+      }
+      final merged = unique.values.toList()
+        ..sort((a, b) => b.publishedDate.compareTo(a.publishedDate));
+      return merged;
     }
-    return getCategoryEpisodesWithoutYear(category);
+    return readCachedCategoryEpisodes(category, LocalDatabaseService.noYear);
   }
 
   /// Another Series: slim `List/HomePage/AS/{sub}` vs `List/AS/{sub}` — cache tách biệt.
   Future<List<Episode>> getAnotherSeriesSubEpisodes(
     String sub, {
     required bool forHomePage,
+    bool forceRefresh = false,
   }) async {
     final cacheCategory =
         forHomePage ? 'AS|home|$sub' : 'AS|list|$sub';
@@ -158,60 +223,52 @@ class EpisodeCacheService {
     // Lưu entity episode theo `id` một lần (episodes table),
     // và lưu membership + thứ tự theo collection_key (collection tables).
     final lastFetched = await _db.getCollectionLastFetched(cacheCategory);
-    final fetchedToday = _isFetchedToday(lastFetched);
     final cached = await _db.getEpisodesByCollectionKey(cacheCategory);
+    final fresh = !forceRefresh &&
+        cached.isNotEmpty &&
+        ListCachePolicy.isFresh(lastFetched);
 
-    if (cached.isNotEmpty && fetchedToday) {
+    if (fresh) {
       debugLogDataSource(
         'Category',
-        '$cacheCategory | SQLite episodes (fetched today) — skip RTDB',
+        '$cacheCategory | SQLite episodes (fresh <${ListCachePolicy.maxAge.inHours}h) — skip RTDB',
       );
       return cached;
     }
 
-    if (!fetchedToday || cached.isEmpty) {
-      try {
-        debugLogDataSource(
-          'Category',
-          '$cacheCategory | RTDB Another Series slim list',
-        );
-        final apiEpisodes = await FirebaseService.getAnotherSeriesListEpisodes(
+    try {
+      debugLogDataSource(
+        'Category',
+        '$cacheCategory | RTDB Another Series slim list',
+      );
+      final apiEpisodes = await FirebaseService.getAnotherSeriesListEpisodes(
+        sub,
+        forHomePage: forHomePage,
+      );
+      final resolved = apiEpisodes.isNotEmpty
+          ? apiEpisodes
+          : await FirebaseService.getAnotherSeriesFullBulk(sub);
+      // Response rỗng không đánh dấu đã tải, để lần sau còn thử lại.
+      // insert (ignore) thêm episode mới, không ghi đè transcript đã lưu.
+      if (resolved.isNotEmpty) {
+        await _db.insertEpisodesIfMissing(
           sub,
-          forHomePage: forHomePage,
+          LocalDatabaseService.noYear,
+          resolved,
         );
-        final resolved = apiEpisodes.isNotEmpty
-            ? apiEpisodes
-            : await FirebaseService.getAnotherSeriesFullBulk(sub);
-        // Tránh negative-cache: nếu API trả rỗng (do lỗi mạng/timeout/đang migrate dữ liệu),
-        // không đánh dấu fetchedToday để lần sau còn retry.
-        if (resolved.isNotEmpty) {
-          await _db.upsertEpisodes(
-            category: sub,
-            year: LocalDatabaseService.noYear,
-            episodes: resolved,
-          );
-          await _db.replaceCollectionItems(
-            collectionKey: cacheCategory,
-            episodeIds: resolved.map((e) => e.resolvedStorageId).toList(),
-          );
-          await _db.upsertCollectionFetch(cacheCategory, DateTime.now());
-          final refreshedNow = await _db.getEpisodesByCollectionKey(cacheCategory);
-          return refreshedNow.isNotEmpty ? refreshedNow : resolved;
-        }
-      } catch (e) {
-        debugPrint('Error fetching Another Series $cacheCategory: $e');
+        await _db.replaceCollectionItems(
+          collectionKey: cacheCategory,
+          episodeIds: resolved.map((e) => e.resolvedStorageId).toList(),
+        );
+        await _db.upsertCollectionFetch(cacheCategory, DateTime.now());
+        final refreshedNow = await _db.getEpisodesByCollectionKey(cacheCategory);
+        return refreshedNow.isNotEmpty ? refreshedNow : resolved;
       }
+    } catch (e) {
+      debugPrint('Error fetching Another Series $cacheCategory: $e');
     }
 
     final refreshed = await _db.getEpisodesByCollectionKey(cacheCategory);
     return refreshed.isNotEmpty ? refreshed : cached;
-  }
-
-  bool _isFetchedToday(DateTime? lastFetched) {
-    if (lastFetched == null) return false;
-    final now = DateTime.now();
-    return now.year == lastFetched.year &&
-        now.month == lastFetched.month &&
-        now.day == lastFetched.day;
   }
 }

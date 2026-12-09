@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/episode.dart';
 import '../services/episode_cache_service.dart';
 import '../services/firebase_service.dart';
+import '../services/list_cache_policy.dart';
 import '../services/language_manager.dart';
 import '../services/learning_progress_service.dart';
 import '../services/episode_detail_open_helper.dart';
@@ -31,6 +32,8 @@ class _CategoriesScreenState extends State<CategoriesScreen>
   late final VoidCallback _learningProgressListener;
   // Data cho từng tab
   Map<String, List<Episode>> _episodesData = {};
+  final Map<String, Future<void>> _categoryLoads = {};
+  Future<void>? _anotherSeriesLoad;
   Map<String, bool> _loadingStates = {
     '6M': false,
     'TEWS': false,
@@ -100,39 +103,115 @@ class _CategoriesScreenState extends State<CategoriesScreen>
     super.dispose();
   }
 
-  Future<void> _loadCategoryData(String category) async {
-    if (_episodesData.containsKey(category) && _loadedYears[category]!.isNotEmpty) {
-      return; // Đã load rồi
+  List<Episode> _mergeEpisodes(List<Episode> episodes) {
+    final unique = <String, Episode>{};
+    for (final episode in episodes) {
+      final key = episode.id ??
+          '${episode.episodeName}-${episode.publishedDate.toIso8601String()}';
+      unique[key] = episode;
+    }
+    final all = unique.values.toList()
+      ..sort((a, b) => b.publishedDate.compareTo(a.publishedDate));
+    return all;
+  }
+
+  Future<void> _loadCategoryData(String category, {bool forceRefresh = false}) {
+    final existing = _categoryLoads[category];
+    if (existing != null) return existing;
+    late final Future<void> run;
+    run = _loadCategoryDataNow(category, forceRefresh: forceRefresh).whenComplete(() {
+      if (identical(_categoryLoads[category], run)) {
+        _categoryLoads.remove(category);
+      }
+    });
+    _categoryLoads[category] = run;
+    return run;
+  }
+
+  Future<void> _loadCategoryDataNow(String category, {bool forceRefresh = false}) async {
+    final currentYear = DateTime.now().year;
+    final previousYear = currentYear - 1;
+
+    if (!forceRefresh &&
+        _episodesData.containsKey(category) &&
+        (_loadedYears[category]?.isNotEmpty ?? false)) {
+      final stamps = await Future.wait([
+        _episodeCacheService.categoryFetchedAt(category, currentYear),
+        _episodeCacheService.categoryFetchedAt(category, previousYear),
+      ]);
+      if (!mounted) return;
+      if (ListCachePolicy.isFreshOrUnchecked(stamps[0]) &&
+          ListCachePolicy.isFreshOrUnchecked(stamps[1])) {
+        return;
+      }
     }
 
-    setState(() {
-      _loadingStates[category] = true;
-      _errorStates[category] = null;
-    });
+    final cachedPair = await Future.wait([
+      _episodeCacheService.readCachedCategoryEpisodes(category, currentYear),
+      _episodeCacheService.readCachedCategoryEpisodes(category, previousYear),
+    ]);
+    if (!mounted) return;
+    final cachedEpisodes = _mergeEpisodes([...cachedPair[0], ...cachedPair[1]]);
+    final haveMemory = _episodesData[category]?.isNotEmpty ?? false;
 
-    try {
-      final currentYear = DateTime.now().year;
-      final previousYear = currentYear - 1;
-      
-      // Lấy dữ liệu từ cache trước, API chỉ gọi nếu chưa fetch hôm nay
-      final currentYearEpisodes = await _episodeCacheService.getCategoryEpisodes(category, currentYear);
-      final previousYearEpisodes = await _episodeCacheService.getCategoryEpisodes(category, previousYear);
-      
-      // Gộp episodes và loại trùng theo id
-      final Map<String, Episode> uniqueEpisodes = {};
-      for (final episode in [...currentYearEpisodes, ...previousYearEpisodes]) {
-        final key = episode.id ?? '${episode.episodeName}-${episode.publishedDate.toIso8601String()}';
-        uniqueEpisodes[key] = episode;
-      }
-      final allEpisodes = uniqueEpisodes.values.toList()
-        ..sort((a, b) => b.publishedDate.compareTo(a.publishedDate));
-      
+    if (cachedEpisodes.isNotEmpty) {
       setState(() {
-        _episodesData[category] = allEpisodes;
+        _episodesData[category] = cachedEpisodes;
         _loadedYears[category] = [currentYear, previousYear];
         _loadingStates[category] = false;
+        _errorStates[category] = null;
+      });
+    } else if (!haveMemory) {
+      setState(() {
+        _loadingStates[category] = true;
+        _errorStates[category] = null;
+      });
+    }
+
+    final stamps = await Future.wait([
+      _episodeCacheService.categoryFetchedAt(category, currentYear),
+      _episodeCacheService.categoryFetchedAt(category, previousYear),
+    ]);
+    if (!mounted) return;
+    final refreshCurrent = forceRefresh
+        ? !ListCachePolicy.isWithinForceRefreshCooldown(stamps[0])
+        : !ListCachePolicy.isFresh(stamps[0]);
+    final refreshPrevious = forceRefresh
+        ? !ListCachePolicy.isWithinForceRefreshCooldown(stamps[1])
+        : !ListCachePolicy.isFresh(stamps[1]);
+    if (!refreshCurrent && !refreshPrevious && (cachedEpisodes.isNotEmpty || haveMemory)) {
+      return;
+    }
+
+    try {
+      final yearResults = await Future.wait([
+        _episodeCacheService.getCategoryEpisodes(
+          category,
+          currentYear,
+          forceRefresh: refreshCurrent,
+        ),
+        _episodeCacheService.getCategoryEpisodes(
+          category,
+          previousYear,
+          forceRefresh: refreshPrevious,
+        ),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _episodesData[category] = _mergeEpisodes([
+          ...yearResults[0],
+          ...yearResults[1],
+        ]);
+        _loadedYears[category] = [currentYear, previousYear];
+        _loadingStates[category] = false;
+        _errorStates[category] = null;
       });
     } catch (e) {
+      if (!mounted) return;
+      if (_episodesData[category]?.isNotEmpty ?? false) {
+        setState(() => _loadingStates[category] = false);
+        return;
+      }
       setState(() {
         _errorStates[category] = UserFacingError.message(e);
         _loadingStates[category] = false;
@@ -245,79 +324,170 @@ class _CategoriesScreenState extends State<CategoriesScreen>
     );
   }
 
-  Future<void> _loadAnotherSeriesTabData() async {
-    if (_loadingStates['AS'] == true) {
+  Future<void> _loadAnotherSeriesTabData({bool forceRefresh = false}) {
+    final existing = _anotherSeriesLoad;
+    if (existing != null) return existing;
+    late final Future<void> run;
+    run = _loadAnotherSeriesTabDataNow(forceRefresh: forceRefresh).whenComplete(() {
+      if (identical(_anotherSeriesLoad, run)) _anotherSeriesLoad = null;
+    });
+    _anotherSeriesLoad = run;
+    return run;
+  }
+
+  Future<void> _loadAnotherSeriesTabDataNow({bool forceRefresh = false}) async {
+    if (!forceRefresh && _loadingStates['AS'] == true) {
       print('Another Series tab data is already loading...');
       return;
     }
 
-    // Đã load đủ map (gồm mọi mục cố định như BSA) và có ít nhất một list episode?
     final fixedCodes = CategoryNames.anotherSeriesFixedProgramCodes;
     final hasAllFixedSlots =
         fixedCodes.every((c) => _anotherSeriesData.containsKey(c));
-    final hasData = _anotherSeriesData.values.any((episodes) => episodes.isNotEmpty);
-    if (hasData && hasAllFixedSlots) {
-      print('Another Series tab data already loaded');
-      return;
+    final hasData =
+        _anotherSeriesData.values.any((episodes) => episodes.isNotEmpty);
+    if (!forceRefresh && hasData && hasAllFixedSlots) {
+      final fetchedAt = await FirebaseService.anotherSeriesSubKeysFetchedAt(
+        forHomePage: false,
+      );
+      if (!mounted) return;
+      if (ListCachePolicy.isFreshOrUnchecked(fetchedAt)) {
+        print('Another Series tab data already loaded');
+        return;
+      }
     }
 
     print('Loading Another Series tab data from List/AS.json...');
-    setState(() {
-      _loadingStates['AS'] = true;
-      _errorStates['AS'] = null;
-    });
+
+    final cachedKeys = await FirebaseService.readCachedAnotherSeriesSubKeys(
+      forHomePage: false,
+    );
+    final cachedFixed = await Future.wait(fixedCodes.map(
+      (category) => _episodeCacheService
+          .readCachedAnotherSeriesFixedCategoryEpisodes(category),
+    ));
+    final cachedSubs = await Future.wait(cachedKeys.map(
+      (sub) => _episodeCacheService.readCachedAnotherSeriesSubEpisodes(
+        sub,
+        forHomePage: false,
+      ),
+    ));
+    if (!mounted) return;
+
+    final cachedData = <String, List<Episode>>{};
+    final cachedSubsWithData = <String>[];
+    for (var i = 0; i < cachedKeys.length; i++) {
+      if (cachedSubs[i].isNotEmpty) {
+        cachedData[cachedKeys[i]] = cachedSubs[i];
+        cachedSubsWithData.add(cachedKeys[i]);
+      }
+    }
+    for (var i = 0; i < fixedCodes.length; i++) {
+      cachedData[fixedCodes[i]] = cachedFixed[i];
+    }
+    final cachedFixedSet = fixedCodes.toSet();
+    final haveCache = cachedData.values.any((episodes) => episodes.isNotEmpty);
+    if (haveCache) {
+      setState(() {
+        _anotherSeriesData = cachedData;
+        _anotherSeriesDisplayOrder = [
+          ...cachedSubsWithData.where((s) => !cachedFixedSet.contains(s)),
+          ...fixedCodes,
+        ];
+        _loadingStates['AS'] = false;
+        _errorStates['AS'] = null;
+      });
+    } else if (!_anotherSeriesData.values.any((episodes) => episodes.isNotEmpty)) {
+      setState(() {
+        _loadingStates['AS'] = true;
+        _errorStates['AS'] = null;
+      });
+    }
+
+    if (forceRefresh && haveCache) {
+      final fetchedAt = await FirebaseService.anotherSeriesSubKeysFetchedAt(
+        forHomePage: false,
+      );
+      if (!mounted) return;
+      if (ListCachePolicy.isWithinForceRefreshCooldown(fetchedAt)) return;
+    }
 
     try {
-      final asSubs =
-          await FirebaseService.fetchAnotherSeriesSubKeys(forHomePage: false);
-      print('Another Series subs=$asSubs');
-
-      final Map<String, List<Episode>> allData = {};
-      final subsWithData = <String>[];
-
-      for (final sub in asSubs) {
-        try {
-          print('Loading Another Series sub: $sub...');
-          // Cache SQLite + chỉ fetch tối đa 1 lần/ngày (nếu có data).
-          final episodes = await _episodeCacheService.getAnotherSeriesSubEpisodes(
-            sub,
-            forHomePage: false,
-          );
-          print('$sub - Total: ${episodes.length} episodes');
-          if (episodes.isNotEmpty) {
-            allData[sub] = episodes;
-            subsWithData.add(sub);
-          }
-        } catch (e) {
-          print('Error loading Another Series sub $sub: $e');
-        }
-      }
-
-      for (final category in CategoryNames.anotherSeriesFixedProgramCodes) {
+      final fixedFuture = Future.wait(fixedCodes.map((category) async {
         try {
           print('Loading fixed section $category...');
           final episodes = await _episodeCacheService
-              .getAnotherSeriesFixedCategoryEpisodes(category);
+              .getAnotherSeriesFixedCategoryEpisodes(
+            category,
+            forceRefresh: forceRefresh,
+          );
           print('$category - Total: ${episodes.length} episodes');
-          allData[category] = episodes;
+          return MapEntry(category, episodes);
         } catch (e) {
           print('Error loading fixed section $category: $e');
-          allData[category] = [];
+          return MapEntry(category, <Episode>[]);
+        }
+      }));
+
+      final asSubs = await FirebaseService.fetchAnotherSeriesSubKeys(
+        forHomePage: false,
+        forceRefresh: forceRefresh,
+      );
+      print('Another Series subs=$asSubs');
+
+      final subResults = await Future.wait(asSubs.map((sub) async {
+        try {
+          print('Loading Another Series sub: $sub...');
+          final episodes = await _episodeCacheService.getAnotherSeriesSubEpisodes(
+            sub,
+            forHomePage: false,
+            forceRefresh: forceRefresh,
+          );
+          print('$sub - Total: ${episodes.length} episodes');
+          return MapEntry(sub, episodes);
+        } catch (e) {
+          print('Error loading Another Series sub $sub: $e');
+          return MapEntry(sub, <Episode>[]);
+        }
+      }));
+      final fixedResults = await fixedFuture;
+      if (!mounted) return;
+
+      final allData = <String, List<Episode>>{};
+      final subsWithData = <String>[];
+      for (final entry in subResults) {
+        if (entry.value.isNotEmpty) {
+          allData[entry.key] = entry.value;
+          subsWithData.add(entry.key);
         }
       }
+      for (final entry in fixedResults) {
+        allData[entry.key] = entry.value;
+      }
 
-      final fixedCodes = CategoryNames.anotherSeriesFixedProgramCodes;
       final fixedSet = fixedCodes.toSet();
       final subsOrdered =
           subsWithData.where((s) => !fixedSet.contains(s)).toList();
+      final refreshedHasData =
+          allData.values.any((episodes) => episodes.isNotEmpty);
+      if (!refreshedHasData && haveCache) {
+        setState(() => _loadingStates['AS'] = false);
+        return;
+      }
 
       setState(() {
         _anotherSeriesData = allData;
         _anotherSeriesDisplayOrder = [...subsOrdered, ...fixedCodes];
         _loadingStates['AS'] = false;
+        _errorStates['AS'] = null;
       });
     } catch (e) {
       print('Error loading Another Series tab data: $e');
+      if (!mounted) return;
+      if (_anotherSeriesData.values.any((episodes) => episodes.isNotEmpty)) {
+        setState(() => _loadingStates['AS'] = false);
+        return;
+      }
       setState(() {
         _errorStates['AS'] = UserFacingError.message(e);
         _loadingStates['AS'] = false;
@@ -592,12 +762,7 @@ class _CategoriesScreenState extends State<CategoriesScreen>
     }
 
     return RefreshIndicator(
-      onRefresh: () {
-        // Reset loaded years khi refresh
-        _loadedYears[category] = [];
-        _episodesData.remove(category);
-        return _loadCategoryData(category);
-      },
+      onRefresh: () => _loadCategoryData(category, forceRefresh: true),
       child: ListView.builder(
         padding: FloatingBottomNavBar.scrollPadding(context),
         itemCount: episodes.length + 1 + (_canLoadMore(category) ? 1 : 0) + 1, // +1 for load more button, +1 for banner ad
@@ -760,11 +925,7 @@ class _CategoriesScreenState extends State<CategoriesScreen>
     final subs = _anotherSeriesDisplayOrder;
 
     return RefreshIndicator(
-      onRefresh: () {
-        _anotherSeriesData.clear();
-        _anotherSeriesDisplayOrder.clear();
-        return _loadAnotherSeriesTabData();
-      },
+      onRefresh: () => _loadAnotherSeriesTabData(forceRefresh: true),
       child: ListView.builder(
         padding: FloatingBottomNavBar.scrollPadding(
           context,

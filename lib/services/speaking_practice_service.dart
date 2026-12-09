@@ -15,6 +15,7 @@ import '../models/episode.dart';
 import '../models/speaking_attempt.dart';
 import '../models/speaking_feedback.dart';
 import '../models/speaking_session.dart';
+import 'admob_service.dart';
 import 'speech_transcription_service.dart';
 import 'local_database_service.dart';
 import 'learning_progress_service.dart';
@@ -49,6 +50,7 @@ class SpeakingPracticeService {
   String? _currentRecordingPath;
 
   Future<bool> requestMicrophonePermission() async {
+    AdMobService().suppressAppOpenOnNextResume();
     final status = await Permission.microphone.request();
     return status.isGranted;
   }

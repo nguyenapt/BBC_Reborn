@@ -9,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../firebase_options.dart';
+import 'admob_service.dart';
 import 'media_notification_launch_handler.dart';
 
 /// FCM topic nhận push khi có episode mới (broadcast — phải trùng topic trong playMP3 / Cloud Function).
@@ -102,8 +103,10 @@ class PushNotificationService {
 
     if (requestPermissions && !_permissionSetupDone) {
       if (Platform.isAndroid) {
+        AdMobService().suppressAppOpenOnNextResume();
         await Permission.notification.request();
       } else if (Platform.isIOS) {
+        AdMobService().suppressAppOpenOnNextResume();
         await messaging.requestPermission(alert: true, badge: true, sound: true);
       }
       _permissionSetupDone = true;

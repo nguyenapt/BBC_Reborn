@@ -6,6 +6,7 @@ import '../models/category.dart';
 import '../models/episode_learning_progress.dart';
 import '../models/episode.dart';
 import '../models/vocabulary_item.dart';
+import '../services/list_cache_policy.dart';
 import '../services/firebase_service.dart';
 import '../services/episode_cache_service.dart';
 import '../services/language_manager.dart';
@@ -58,6 +59,9 @@ class _HomePageState extends State<HomePage> {
   List<Category> _anotherSeriesCategories = [];
   Category? _bsaCategory;
   bool _isLoading = true;
+  bool _extrasLoading = false;
+  int _loadGeneration = 0;
+  Future<void>? _loadInFlight;
   String? _error;
   late final String _heroImageAsset;
   static String? _sessionHeroImageAsset;
@@ -111,55 +115,156 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
-  Future<void> _loadData() async {
+  Future<void> _loadData({bool forceRefresh = false}) {
+    final inFlight = _loadInFlight;
+    if (inFlight != null) return inFlight;
+    late final Future<void> run;
+    run = _loadDataBody(forceRefresh: forceRefresh).whenComplete(() {
+      if (identical(_loadInFlight, run)) _loadInFlight = null;
+    });
+    _loadInFlight = run;
+    return run;
+  }
+
+  Future<void> _loadDataBody({bool forceRefresh = false}) async {
+    final generation = ++_loadGeneration;
+    CachedHomePage? cached;
     try {
+      cached = await _firebaseService.readCachedHomePage();
+    } catch (e) {
+      print('Home cache read failed: $e');
+    }
+    if (!mounted || generation != _loadGeneration) return;
+
+    final fetchedAt = cached?.fetchedAt;
+    final hasCache = cached != null && cached.categories.isNotEmpty;
+    final shouldRefresh =
+        forceRefresh || !hasCache || !ListCachePolicy.isFresh(fetchedAt);
+
+    if (hasCache) {
+      print('Loaded ${cached.categories.length} categories from cache');
+      _preloadImages(cached.categories, const <Category>[]);
+      setState(() {
+        _categories = cached!.categories;
+        _isLoading = false;
+        _error = null;
+      });
+      unawaited(_resolveContinueEpisode());
+    } else {
       setState(() {
         _isLoading = true;
         _error = null;
       });
+    }
 
+    if (forceRefresh &&
+        hasCache &&
+        ListCachePolicy.isWithinForceRefreshCooldown(fetchedAt)) {
+      return;
+    }
+
+    final extrasFuture = _loadHomeExtras(generation, forceRefresh: shouldRefresh);
+    if (!shouldRefresh) {
+      await extrasFuture;
+      return;
+    }
+
+    try {
       print('Loading home page data...');
-      final categories = await _firebaseService.getHomePageData();
-      final anotherSeries = await _loadAnotherSeriesCategories();
-      final bsaEpisodes =
-          await _episodeCacheService.getAnotherSeriesFixedCategoryEpisodes('BSA');
-      final bsaCategory =
-          bsaEpisodes.isNotEmpty ? Category(name: 'BSA', episodes: bsaEpisodes) : null;
-      print('Loaded ${categories.length} categories, Another Series: ${anotherSeries.length}');
-
-      _preloadImages(categories, anotherSeries, bsaCategory: bsaCategory);
-
-      setState(() {
-        _categories = categories;
-        _anotherSeriesCategories = anotherSeries;
-        _bsaCategory = bsaCategory;
-        _isLoading = false;
-      });
-      await _resolveContinueEpisode();
+      final categories = await _firebaseService.getHomePageData(forceRefresh: true);
+      if (mounted && generation == _loadGeneration) {
+        print('Loaded ${categories.length} categories');
+        _preloadImages(categories, const <Category>[]);
+        setState(() {
+          _categories = categories;
+          _isLoading = false;
+          _error = null;
+        });
+        if (!hasCache) unawaited(_resolveContinueEpisode());
+      }
     } catch (e) {
       print('Error loading data: $e');
+      if (mounted && generation == _loadGeneration && _categories.isEmpty) {
+        setState(() {
+          _error = UserFacingError.message(e);
+          _isLoading = false;
+          _extrasLoading = false;
+        });
+      }
+    }
+    await extrasFuture;
+  }
+
+  /// Another Series và BSA không chặn danh sách chính. Lỗi mạng giữ bản đang hiện.
+  Future<void> _loadHomeExtras(int generation, {required bool forceRefresh}) async {
+    if (!mounted || generation != _loadGeneration) return;
+    setState(() => _extrasLoading = true);
+    try {
+      final results = await Future.wait([
+        _loadAnotherSeriesCategories(forceRefresh: forceRefresh),
+        _loadBsaCategory(forceRefresh: forceRefresh),
+      ]);
+      if (!mounted || generation != _loadGeneration) return;
+
+      final anotherSeries = results[0] as List<Category>;
+      final bsaCategory = results[1] as Category?;
+      print(
+        'Home extras: Another Series ${anotherSeries.length}, BSA ${bsaCategory == null ? 0 : bsaCategory.episodes.length}',
+      );
+      _preloadImages(const <Category>[], anotherSeries, bsaCategory: bsaCategory);
       setState(() {
-        _error = UserFacingError.message(e);
-        _isLoading = false;
+        _anotherSeriesCategories = anotherSeries;
+        _bsaCategory = bsaCategory;
+        _extrasLoading = false;
       });
+    } catch (e) {
+      print('Home extras load error: $e');
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() => _extrasLoading = false);
     }
   }
 
-  Future<List<Category>> _loadAnotherSeriesCategories() async {
+  Future<Category?> _loadBsaCategory({required bool forceRefresh}) async {
     try {
-      final subKeys =
-          await FirebaseService.fetchAnotherSeriesSubKeys(forHomePage: true);
-      final list = <Category>[];
-      for (final sub in subKeys) {
-        final episodes = await _episodeCacheService.getAnotherSeriesSubEpisodes(
-          sub,
-          forHomePage: true,
-        );
-        if (episodes.isNotEmpty) {
-          list.add(Category(name: sub, episodes: episodes));
+      final episodes = await _episodeCacheService
+          .getAnotherSeriesFixedCategoryEpisodes(
+        'BSA',
+        forceRefresh: forceRefresh,
+      );
+      if (episodes.isEmpty) return null;
+      return Category(name: 'BSA', episodes: episodes);
+    } catch (e) {
+      print('BSA (home) load error: $e');
+      return null;
+    }
+  }
+
+  Future<List<Category>> _loadAnotherSeriesCategories({
+    required bool forceRefresh,
+  }) async {
+    try {
+      final subKeys = await FirebaseService.fetchAnotherSeriesSubKeys(
+        forHomePage: true,
+        forceRefresh: forceRefresh,
+      );
+      final loaded = await Future.wait(subKeys.map((sub) async {
+        try {
+          final episodes =
+              await _episodeCacheService.getAnotherSeriesSubEpisodes(
+            sub,
+            forHomePage: true,
+            forceRefresh: forceRefresh,
+          );
+          return Category(name: sub, episodes: episodes);
+        } catch (e) {
+          print('Another Series (home) sub $sub error: $e');
+          return Category(name: sub, episodes: const []);
         }
-      }
-      return list;
+      }));
+      return [
+        for (final category in loaded)
+          if (category.episodes.isNotEmpty) category,
+      ];
     } catch (e) {
       print('Another Series (home) load error: $e');
       return [];
@@ -906,7 +1011,8 @@ class _HomePageState extends State<HomePage> {
       );
     }
 
-    if (_categories.isEmpty &&
+    if (!_extrasLoading &&
+        _categories.isEmpty &&
         _anotherSeriesCategories.isEmpty &&
         _bsaCategory == null) {
       return Center(
@@ -932,7 +1038,7 @@ class _HomePageState extends State<HomePage> {
     }
 
     return RefreshIndicator(
-      onRefresh: _loadData,
+      onRefresh: () => _loadData(forceRefresh: true),
       child: CustomScrollView(
         slivers: <Widget>[
           // PinnedHeaderSliver cho WelcomeHeader
