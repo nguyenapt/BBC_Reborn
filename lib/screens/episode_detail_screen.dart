@@ -1386,6 +1386,7 @@ class _EpisodeDetailScreenState extends State<EpisodeDetailScreen> {
     try {
       final Uri url = Uri.parse(translateUrl);
       if (await canLaunchUrl(url)) {
+        AdMobService().suppressAppOpenOnNextResume();
         await launchUrl(url, mode: LaunchMode.externalApplication);
       } else {
         throw Exception('Could not launch Google Translate');

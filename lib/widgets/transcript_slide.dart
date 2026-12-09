@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/episode.dart';
 import '../models/transcript_line.dart';
 import '../utils/category_colors.dart';
+import '../services/admob_service.dart';
 import '../services/ai_translation_service.dart';
 import '../services/ai_grammar_service.dart';
 import '../services/ai/ai_error_handler.dart';
@@ -930,6 +931,7 @@ class _TranscriptSlideState extends State<TranscriptSlide>
     try {
       final Uri url = Uri.parse(translateUrl);
       if (await canLaunchUrl(url)) {
+        AdMobService().suppressAppOpenOnNextResume();
         await launchUrl(url, mode: LaunchMode.externalApplication);
       } else {
         throw Exception('Could not launch Google Translate');

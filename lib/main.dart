@@ -84,9 +84,9 @@ class BBCLearningAppStateful extends StatefulWidget {
 
 class _BBCLearningAppStatefulState extends State<BBCLearningAppStateful> 
     with WidgetsBindingObserver, DoubleBackExitMixin {
-  static const Duration _appOpenStartupDelay = Duration(milliseconds: 2500);
-  static const Duration _appOpenResumeBackgroundThreshold = Duration(minutes: 5);
-  static const Duration _appOpenShowAttemptDelay = Duration(milliseconds: 900);
+  static const Duration _appOpenStartupDelay = Duration(milliseconds: 300);
+  static const Duration _appOpenResumeBackgroundThreshold = Duration(seconds: 45);
+  static const Duration _appOpenLoadTimeout = Duration(seconds: 4);
 
   int currentPageIndex = 0;
   String? categoriesInitialTab;
@@ -94,6 +94,7 @@ class _BBCLearningAppStatefulState extends State<BBCLearningAppStateful>
   bool scrollMyHubToDailyGoal = false;
   DateTime? _lastBackgroundAt;
   bool _didShowReviewReminderThisSession = false;
+  Future<void>? _appOpenStartupAttempt;
 
   void navigateToCategoriesWithTab(String tabName) {
     setState(() {
@@ -132,18 +133,43 @@ class _BBCLearningAppStatefulState extends State<BBCLearningAppStateful>
   Future<void> _tryShowAppOpenAd({required String trigger}) async {
     if (kIsWeb || !mounted) return;
     final adService = AdMobService();
+    if (!await adService.canShowAppOpenAd()) {
+      debugPrint('App open skipped ($trigger): cooldown or already showing');
+      return;
+    }
     final ready = await adService.waitUntilSdkReady(
-      timeout: const Duration(seconds: 8),
+      timeout: const Duration(seconds: 4),
     );
     if (!mounted) return;
     if (!ready) {
       debugPrint('App open skipped ($trigger): MobileAds not ready');
       return;
     }
-    await adService.preloadAppOpenAd();
-    await Future.delayed(_appOpenShowAttemptDelay);
-    if (!mounted) return;
+    final loaded = await adService.waitForAppOpenAd(timeout: _appOpenLoadTimeout);
+    if (!mounted || !loaded) {
+      if (mounted && !loaded) {
+        debugPrint('App open skipped ($trigger): ad not ready in time');
+      }
+      return;
+    }
     await adService.showAppOpenAdIfReady(trigger: trigger);
+  }
+
+  Future<void> _afterAppOpenAttempt(
+    Future<void> Function() action, {
+    Duration delay = Duration.zero,
+  }) async {
+    final attempt = _appOpenStartupAttempt;
+    if (attempt != null) {
+      try {
+        await attempt;
+      } catch (e) {
+        debugPrint('App open startup attempt failed: $e');
+      }
+    }
+    if (delay > Duration.zero) await Future.delayed(delay);
+    if (!mounted) return;
+    await action();
   }
 
   Future<void> _syncStreakReminder() async {
@@ -246,37 +272,28 @@ class _BBCLearningAppStatefulState extends State<BBCLearningAppStateful>
     // Khởi tạo dữ liệu cho rate app service
     RateAppService.initializeForNewUser();
     
-    // App Open policy cân bằng:
-    // - Cold start: thử hiển thị sau khi UI ổn định.
-    // - Resume: chỉ thử khi app ở background đủ lâu.
+    // App Open: mở lạnh thì đợi quảng cáo tối đa 4 giây.
+    // Quay lại chỉ khi đã ở nền từ 45 giây, và không chồng lên quảng cáo hay hộp thoại vừa mở.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(PushNotificationService.instance.processPendingLaunchNotification());
 
-      Future.delayed(_appOpenStartupDelay, () {
-        if (mounted) {
-          _tryShowAppOpenAd(trigger: 'startup');
-        }
+      _appOpenStartupAttempt = Future<void>.delayed(_appOpenStartupDelay, () async {
+        if (!mounted) return;
+        await _tryShowAppOpenAd(trigger: 'startup');
       });
-      Future.delayed(const Duration(milliseconds: 1800), () {
-        if (mounted) {
-          _checkAndShowReviewReminder();
-          _syncStreakReminder();
-        }
-      });
-      
-      // Hiển thị popup rate app nếu cần
-      Future.delayed(const Duration(milliseconds: 5000), () {
-        if (mounted) {
-          _checkAndShowRateDialog();
-        }
-      });
-
-      // Kiểm tra bản cập nhật (RTDB AppUpdate) sau khi shell ổn định
-      Future.delayed(const Duration(milliseconds: 1200), () {
+      unawaited(_afterAppOpenAttempt(() async {
         if (!kIsWeb && mounted) {
           AppUpdateCoordinator.checkAndPrompt(context);
         }
-      });
+      }, delay: const Duration(milliseconds: 400)));
+      unawaited(_afterAppOpenAttempt(() async {
+        _checkAndShowReviewReminder();
+        await _syncStreakReminder();
+      }, delay: const Duration(milliseconds: 800)));
+      unawaited(_afterAppOpenAttempt(
+        _checkAndShowRateDialog,
+        delay: const Duration(seconds: 2),
+      ));
     });
   }
 
@@ -298,24 +315,26 @@ class _BBCLearningAppStatefulState extends State<BBCLearningAppStateful>
     }
 
     if (state == AppLifecycleState.resumed && !kIsWeb && mounted) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          AppUpdateCoordinator.checkAndPrompt(context, fromResume: true);
-        }
-      });
-
+      final suppressed = AdMobService().consumeAppOpenResumeSuppression();
       final lastBackgroundAt = _lastBackgroundAt;
-      if (lastBackgroundAt != null) {
-        final backgroundDuration = DateTime.now().difference(lastBackgroundAt);
-        if (backgroundDuration >= _appOpenResumeBackgroundThreshold) {
-          _tryShowAppOpenAd(trigger: 'resume');
-        } else {
+      final backgroundDuration = lastBackgroundAt == null
+          ? Duration.zero
+          : DateTime.now().difference(lastBackgroundAt);
+      unawaited(() async {
+        if (suppressed) {
+          debugPrint('Skip app open ad on resume (ad, permission, or external leave)');
+        } else if (backgroundDuration >= _appOpenResumeBackgroundThreshold) {
+          await _tryShowAppOpenAd(trigger: 'resume');
+        } else if (lastBackgroundAt != null) {
           debugPrint(
             'Skip app open ad on resume (background too short: $backgroundDuration)',
           );
         }
-      }
-      _checkAndShowReviewReminder();
+        if (!mounted) return;
+        await _checkAndShowReviewReminder();
+        if (!mounted || kIsWeb) return;
+        AppUpdateCoordinator.checkAndPrompt(context, fromResume: true);
+      }());
     }
   }
 

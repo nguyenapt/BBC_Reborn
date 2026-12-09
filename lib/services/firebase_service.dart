@@ -6,54 +6,78 @@ import '../models/category.dart';
 import '../models/episode.dart';
 import '../utils/debug_source_log.dart';
 import 'api_daily_cache_keys.dart';
+import 'list_cache_policy.dart';
 import 'local_database_service.dart';
 import 'web_api_daily_cache.dart';
+
+/// Home đã lưu trên máy. [fetchedAt] null nghĩa là không biết lúc tải (bản web cũ).
+class CachedHomePage {
+  final List<Category> categories;
+  final DateTime? fetchedAt;
+
+  const CachedHomePage(this.categories, this.fetchedAt);
+}
 
 class FirebaseService {
   static const String _baseUrl = 'https://bbc-listening-english.firebaseio.com';
 
   final LocalDatabaseService _apiCacheDb = LocalDatabaseService();
 
-  bool _isFetchedToday(DateTime? lastFetched) {
-    if (lastFetched == null) return false;
-    final now = DateTime.now();
-    return now.year == lastFetched.year &&
-        now.month == lastFetched.month &&
-        now.day == lastFetched.day;
+  /// Bản Home đã lưu, kể cả khi cũ hơn 6 giờ. Null khi chưa có cache.
+  Future<CachedHomePage?> readCachedHomePage() async {
+    final key = ApiDailyCacheKeys.homePage;
+    try {
+      if (kIsWeb) {
+        final entry = await WebApiDailyCache.readEntry(key);
+        if (entry == null) return null;
+        final categories = parseHomePageFromJsonBody(entry.payload);
+        if (categories.isEmpty) return null;
+        return CachedHomePage(categories, entry.fetchedAt);
+      }
+
+      final lastFetched = await _apiCacheDb.getApiDailyLastFetched(key);
+      final cached = await _apiCacheDb.getApiDailyCachePayload(key);
+      if (cached == null || cached.isEmpty) return null;
+      final categories = parseHomePageFromJsonBody(cached);
+      if (categories.isEmpty) return null;
+      return CachedHomePage(categories, lastFetched);
+    } catch (e) {
+      debugPrint('readCachedHomePage failed: $e');
+      return null;
+    }
   }
 
-  /// Tối đa một lần tải [HomePage.json] mỗi ngày (SQLite); dùng chung cho Home, player, favourites.
-  Future<List<Category>> getHomePageData() async {
+  /// [forceRefresh] bỏ qua mốc 6 giờ và luôn gọi RTDB.
+  /// Lỗi mạng khi không ép tải: trả cache cũ nếu có.
+  Future<List<Category>> getHomePageData({bool forceRefresh = false}) async {
     final key = ApiDailyCacheKeys.homePage;
-
-    // Web: SharedPreferences daily cache (không dùng SQLite / wasm).
-    if (kIsWeb) {
-      final webCached = await WebApiDailyCache.getPayload(key);
-      if (webCached != null && webCached.isNotEmpty) {
-        debugLogDataSource('HomePage', 'Web SharedPreferences daily cache HIT');
-        return parseHomePageFromJsonBody(webCached);
-      }
-      debugLogDataSource('HomePage', 'Web: RTDB REST (cold day)');
-      final body = await fetchHomePageJsonBody();
-      await WebApiDailyCache.putPayload(key, body);
-      return parseHomePageFromJsonBody(body);
-    }
-
-    final lastFetched = await _apiCacheDb.getApiDailyLastFetched(key);
-    final cached = await _apiCacheDb.getApiDailyCachePayload(key);
-
-    if (_isFetchedToday(lastFetched) && cached != null && cached.isNotEmpty) {
+    final cached = await readCachedHomePage();
+    if (!forceRefresh &&
+        cached != null &&
+        ListCachePolicy.isFresh(cached.fetchedAt)) {
       debugLogDataSource(
         'HomePage',
-        'SQLite api_daily_cache (key=$key, fetched today) — skip RTDB',
+        'cache fresh (<${ListCachePolicy.maxAge.inHours}h) — skip RTDB',
       );
-      return parseHomePageFromJsonBody(cached);
+      return cached.categories;
     }
 
-    debugLogDataSource('HomePage', 'RTDB REST GET .../List/HomePage.json or HomePage.json');
-    final body = await fetchHomePageJsonBody();
-    await _apiCacheDb.upsertApiDailyCache(key, body, DateTime.now());
-    return parseHomePageFromJsonBody(body);
+    try {
+      debugLogDataSource(
+        'HomePage',
+        'RTDB REST GET .../List/HomePage.json or HomePage.json',
+      );
+      final body = await fetchHomePageJsonBody();
+      if (kIsWeb) {
+        await WebApiDailyCache.putPayload(key, body);
+      } else {
+        await _apiCacheDb.upsertApiDailyCache(key, body, DateTime.now());
+      }
+      return parseHomePageFromJsonBody(body);
+    } catch (e) {
+      if (!forceRefresh && cached != null) return cached.categories;
+      rethrow;
+    }
   }
 
   static Future<String> fetchHomePageJsonBody() async {
@@ -732,49 +756,53 @@ class FirebaseService {
     }
   }
 
-  /// Lấy danh sách sub key của AS cho Home/Other.
-  /// Cache SQLite tối đa 1 lần/ngày (mobile); web luôn fetch (xem [web_api_daily_cache]).
-  static Future<List<String>> fetchAnotherSeriesSubKeys({
+  static Future<DateTime?> anotherSeriesSubKeysFetchedAt({
     required bool forHomePage,
   }) async {
     final cacheKey = forHomePage
         ? ApiDailyCacheKeys.anotherSeriesSubKeysHome
         : ApiDailyCacheKeys.anotherSeriesSubKeysList;
+    final cached = await _readCachedSubKeys(cacheKey);
+    return cached?.fetchedAt;
+  }
 
-    if (!kIsWeb) {
-      try {
-        final db = LocalDatabaseService();
-        final lastFetched = await db.getApiDailyLastFetched(cacheKey);
-        final cached = await db.getApiDailyCachePayload(cacheKey);
-        if (_isFetchedTodayStatic(lastFetched) &&
-            cached != null &&
-            cached.isNotEmpty) {
-          final decoded = json.decode(cached);
-          if (decoded is List) {
-            final keys = decoded.map((e) => e.toString()).toList();
-            if (keys.isNotEmpty) {
-              debugLogDataSource(
-                'AS',
-                'SQLite api_daily_cache ($cacheKey) — skip RTDB sub-keys',
-              );
-              return keys;
-            }
-          }
-        }
-      } catch (e) {
-        debugPrint('AS sub-keys cache read failed: $e');
-      }
-    } else {
-      final webCached = await WebApiDailyCache.getStringList(cacheKey);
-      if (webCached != null && webCached.isNotEmpty) {
-        return webCached;
-      }
+  static Future<List<String>> readCachedAnotherSeriesSubKeys({
+    required bool forHomePage,
+  }) async {
+    final cacheKey = forHomePage
+        ? ApiDailyCacheKeys.anotherSeriesSubKeysHome
+        : ApiDailyCacheKeys.anotherSeriesSubKeysList;
+    final cached = await _readCachedSubKeys(cacheKey);
+    return cached?.keys ?? const [];
+  }
+
+  /// Danh sách sub key của AS.
+  /// Cache dưới 6 giờ thì bỏ qua RTDB, trừ khi [forceRefresh].
+  static Future<List<String>> fetchAnotherSeriesSubKeys({
+    required bool forHomePage,
+    bool forceRefresh = false,
+  }) async {
+    final cacheKey = forHomePage
+        ? ApiDailyCacheKeys.anotherSeriesSubKeysHome
+        : ApiDailyCacheKeys.anotherSeriesSubKeysList;
+
+    final cached = await _readCachedSubKeys(cacheKey);
+    final fetchedAt = cached?.fetchedAt;
+    final cachedKeys = cached?.keys ?? const <String>[];
+    if (!forceRefresh &&
+        cachedKeys.isNotEmpty &&
+        ListCachePolicy.isFresh(fetchedAt)) {
+      debugLogDataSource(
+        'AS',
+        'cache fresh ($cacheKey, <${ListCachePolicy.maxAge.inHours}h) — skip RTDB sub-keys',
+      );
+      return cachedKeys;
     }
 
-    final keys = await _fetchAnotherSeriesSubKeysNetwork(forHomePage: forHomePage);
-    if (keys.isEmpty) return keys;
-
     try {
+      final keys = await _fetchAnotherSeriesSubKeysNetwork(forHomePage: forHomePage);
+      if (keys.isEmpty) return cachedKeys;
+
       final payload = json.encode(keys);
       if (!kIsWeb) {
         await LocalDatabaseService().upsertApiDailyCache(
@@ -785,18 +813,35 @@ class FirebaseService {
       } else {
         await WebApiDailyCache.putStringList(cacheKey, keys);
       }
+      return keys;
     } catch (e) {
-      debugPrint('AS sub-keys cache write failed: $e');
+      debugPrint('AS sub-keys fetch failed: $e');
+      return cachedKeys;
     }
-    return keys;
   }
 
-  static bool _isFetchedTodayStatic(DateTime? lastFetched) {
-    if (lastFetched == null) return false;
-    final now = DateTime.now();
-    return now.year == lastFetched.year &&
-        now.month == lastFetched.month &&
-        now.day == lastFetched.day;
+  static Future<({List<String> keys, DateTime? fetchedAt})?> _readCachedSubKeys(
+    String cacheKey,
+  ) async {
+    try {
+      if (kIsWeb) {
+        final entry = await WebApiDailyCache.readStringList(cacheKey);
+        if (entry == null || entry.values.isEmpty) return null;
+        return (keys: entry.values, fetchedAt: entry.fetchedAt);
+      }
+      final db = LocalDatabaseService();
+      final lastFetched = await db.getApiDailyLastFetched(cacheKey);
+      final cached = await db.getApiDailyCachePayload(cacheKey);
+      if (cached == null || cached.isEmpty) return null;
+      final decoded = json.decode(cached);
+      if (decoded is! List) return null;
+      final keys = decoded.map((e) => e.toString()).toList();
+      if (keys.isEmpty) return null;
+      return (keys: keys, fetchedAt: lastFetched);
+    } catch (e) {
+      debugPrint('AS sub-keys cache read failed: $e');
+      return null;
+    }
   }
 
   static Future<List<String>> _fetchAnotherSeriesSubKeysNetwork({

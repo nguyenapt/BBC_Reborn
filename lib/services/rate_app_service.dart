@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'admob_service.dart';
 import 'language_manager.dart';
 
 class RateAppService {
@@ -111,6 +112,7 @@ class RateAppService {
     try {
       final Uri url = Uri.parse(playStoreUrl);
       if (await canLaunchUrl(url)) {
+        AdMobService().suppressAppOpenOnNextResume();
         await launchUrl(url, mode: LaunchMode.externalApplication);
       } else {
         throw Exception('Could not launch $playStoreUrl');
@@ -119,6 +121,7 @@ class RateAppService {
       debugPrint('Error opening Play Store: $e');
       // Fallback: mở browser
       try {
+        AdMobService().suppressAppOpenOnNextResume();
         await launchUrl(Uri.parse(playStoreUrl), mode: LaunchMode.externalApplication);
       } catch (e) {
         debugPrint('Error opening browser: $e');

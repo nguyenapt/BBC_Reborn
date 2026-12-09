@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -29,20 +30,20 @@ class AdMobService {
   static const String _testRewardedInterstitialAdUnitIdIOS = 'ca-app-pub-3940256099942544/6978759866';
 
   // Production Ad Unit IDs (thay thế bằng Ad Unit IDs thật khi publish)
-  static const String _prodBannerAdUnitIdAndroid = 'ca-app-pub-2189112136936277/3489158520';
+  static const String _prodBannerAdUnitIdAndroid = 'ca-app-pub-3414812429495926/9558312196';
   static const String _prodBannerAdUnitIdIOS = 'ca-app-pub-3940256099942544/2934735716';
   
-  static const String _prodInterstitialAdUnitIdAndroid = 'ca-app-pub-2189112136936277/9862995184';
+  static const String _prodInterstitialAdUnitIdAndroid = 'ca-app-pub-3414812429495926/7408012762';
   static const String _prodInterstitialAdUnitIdIOS = 'ca-app-pub-3940256099942544/4411468910';
   
-  static const String _prodAppOpenAdUnitIdAndroid = 'ca-app-pub-2189112136936277/8760106002';
+  static const String _prodAppOpenAdUnitIdAndroid = 'ca-app-pub-3414812429495926/5619067182';
   static const String _prodAppOpenAdUnitIdIOS = 'ca-app-pub-3940256099942544/5575463023';
   
-  static const String _prodRewardedAdUnitIdAndroid = 'ca-app-pub-2189112136936277/2424979553';
+  static const String _prodRewardedAdUnitIdAndroid = 'ca-app-pub-3414812429495926/4544999526';
   static const String _prodRewardedAdUnitIdIOS = 'ca-app-pub-3940256099942544/1712485313';
   
-  static const String _prodRewardedInterstitialAdUnitIdAndroid = 'ca-app-pub-2189112136936277/6701827023';
-  static const String _prodRewardedInterstitialAdUnitIdIOS = 'ca-app-pub-2189112136936277/7052378482';
+  static const String _prodRewardedInterstitialAdUnitIdAndroid = 'ca-app-pub-3414812429495926/4824860265';
+  static const String _prodRewardedInterstitialAdUnitIdIOS = 'ca-app-pub-3414812429495926/4824860265';
 
   BannerAd? _bannerAd;
   InterstitialAd? _interstitialAd;
@@ -98,13 +99,12 @@ class AdMobService {
   bool _isLoadingAppOpenAd = false;
   bool _isShowingAppOpenAd = false;
   bool _lastShownLoaded = false;
-  int _appOpenShownThisSession = 0;
+  bool _suppressAppOpenOnNextResume = false;
 
-  static const Duration _appOpenAdCooldown = Duration(hours: 3); // 3 giờ mới hiển thị lại
+  static const Duration _appOpenAdCooldown = Duration(minutes: 45);
   static const Duration _interstitialCooldown = Duration(seconds: 90);
   static const int _interstitialFallbackEvery = 5;
   static const Duration _maxAppOpenAdAge = Duration(hours: 4);
-  static const int _maxAppOpenShowsPerSession = 2;
   static const String _appOpenLastShownPrefKey = 'admob.app_open.last_shown_iso';
 
   // Helper methods để lấy đúng Ad Unit ID dựa trên debug mode
@@ -356,6 +356,7 @@ class AdMobService {
           onDismissedOrUnavailable?.call();
         },
       );
+      _suppressAppOpenOnNextResume = true;
       _interstitialAd!.show();
     } else {
       print('Interstitial ad not ready');
@@ -438,19 +439,48 @@ class AdMobService {
     await createAppOpenAd();
   }
 
+  /// Chờ bản đã tải, còn hạn 4 giờ. Hết [timeout] thì bỏ lần hiện, request đang chạy giữ lại.
+  Future<bool> waitForAppOpenAd({
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    if (!_guardSdkReady('waitForAppOpenAd')) return false;
+    if (_appOpenAd != null && !_isAppOpenAdFresh()) {
+      _appOpenAd!.dispose();
+      _appOpenAd = null;
+      _appOpenAdLoadedAt = null;
+    }
+    if (_appOpenAd != null) return true;
+    await createAppOpenAd();
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      if (_appOpenAd != null && _isAppOpenAdFresh()) return true;
+      if (!_isLoadingAppOpenAd && _appOpenAd == null) return false;
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    return _appOpenAd != null && _isAppOpenAdFresh();
+  }
+
   bool _isAppOpenAdFresh() {
     final loadedAt = _appOpenAdLoadedAt;
     if (loadedAt == null) return false;
     return DateTime.now().difference(loadedAt) <= _maxAppOpenAdAge;
   }
 
+  /// Lần resume kế tiếp không hiện App Open. Dùng khi người dùng vừa ra ngoài
+  /// vì quảng cáo toàn màn hình, hộp thoại hệ thống, chia sẻ hoặc mở link.
+  void suppressAppOpenOnNextResume() {
+    _suppressAppOpenOnNextResume = true;
+  }
+
+  bool consumeAppOpenResumeSuppression() {
+    if (!_suppressAppOpenOnNextResume) return false;
+    _suppressAppOpenOnNextResume = false;
+    return true;
+  }
+
   Future<bool> canShowAppOpenAd() async {
     if (kIsWeb) return false;
     if (_isShowingAppOpenAd) return false;
-    if (_appOpenShownThisSession >= _maxAppOpenShowsPerSession) {
-      print('App Open ad blocked: reached session cap ($_maxAppOpenShowsPerSession)');
-      return false;
-    }
     await _loadLastShownTimeIfNeeded();
     if (_lastAppOpenAdTime == null) return true;
     final timeSinceLastAd = DateTime.now().difference(_lastAppOpenAdTime!);
@@ -461,7 +491,7 @@ class AdMobService {
     return true;
   }
 
-  // Hiển thị App Open Ad khi đủ điều kiện; trả về true nếu show thành công.
+  /// Hiện nếu đã có bản mới. Future kết thúc khi quảng cáo đóng hoặc không hiện.
   Future<bool> showAppOpenAdIfReady({String trigger = 'unknown'}) async {
     if (!await canShowAppOpenAd()) return false;
 
@@ -471,44 +501,54 @@ class AdMobService {
         _appOpenAd = null;
         _appOpenAdLoadedAt = null;
       }
-      await createAppOpenAd();
       print('App Open ad not ready/fresh for trigger=$trigger');
+      unawaited(createAppOpenAd());
       return false;
     }
 
-    if (_appOpenAd != null) {
-      _isShowingAppOpenAd = true;
-      _appOpenAd!.fullScreenContentCallback = FullScreenContentCallback(
-        onAdShowedFullScreenContent: (ad) {
-          print('App Open ad showed full screen content');
-          _appOpenShownThisSession += 1;
-          _saveLastShownTime(DateTime.now());
-        },
-        onAdDismissedFullScreenContent: (ad) {
-          print('App Open ad dismissed');
-          ad.dispose();
-          _appOpenAd = null;
-          _appOpenAdLoadedAt = null;
-          _isShowingAppOpenAd = false;
-          // Tạo ad mới cho lần tiếp theo
-          createAppOpenAd();
-        },
-        onAdFailedToShowFullScreenContent: (ad, error) {
-          print('App Open ad failed to show: $error');
-          ad.dispose();
-          _appOpenAd = null;
-          _appOpenAdLoadedAt = null;
-          _isShowingAppOpenAd = false;
-          createAppOpenAd();
-        },
-      );
+    final closed = Completer<void>();
+    void finish() {
+      if (!closed.isCompleted) closed.complete();
+    }
+
+    _isShowingAppOpenAd = true;
+    _suppressAppOpenOnNextResume = true;
+    _appOpenAd!.fullScreenContentCallback = FullScreenContentCallback(
+      onAdShowedFullScreenContent: (ad) {
+        print('App Open ad showed full screen content');
+        _saveLastShownTime(DateTime.now());
+      },
+      onAdDismissedFullScreenContent: (ad) {
+        print('App Open ad dismissed');
+        ad.dispose();
+        _appOpenAd = null;
+        _appOpenAdLoadedAt = null;
+        _isShowingAppOpenAd = false;
+        createAppOpenAd();
+        finish();
+      },
+      onAdFailedToShowFullScreenContent: (ad, error) {
+        print('App Open ad failed to show: $error');
+        ad.dispose();
+        _appOpenAd = null;
+        _appOpenAdLoadedAt = null;
+        _isShowingAppOpenAd = false;
+        _suppressAppOpenOnNextResume = false;
+        createAppOpenAd();
+        finish();
+      },
+    );
+    try {
       _appOpenAd!.show();
-      return true;
-    } else {
-      print('App Open ad not ready');
-      createAppOpenAd();
+    } catch (e) {
+      print('App Open ad show threw: $e');
+      _isShowingAppOpenAd = false;
+      _suppressAppOpenOnNextResume = false;
+      finish();
       return false;
     }
+    await closed.future;
+    return true;
   }
 
   // Dispose App Open ad
@@ -660,6 +700,7 @@ class AdMobService {
       },
     );
 
+    _suppressAppOpenOnNextResume = true;
     ad.show(
       onUserEarnedReward: (shown, reward) {
         print(
@@ -705,6 +746,7 @@ class AdMobService {
       },
     );
 
+    _suppressAppOpenOnNextResume = true;
     ad.show(
       onUserEarnedReward: (shown, reward) {
         print(

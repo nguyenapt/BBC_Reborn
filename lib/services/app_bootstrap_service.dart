@@ -181,6 +181,7 @@ class AppBootstrapService {
         debugPrint('✅ MobileAds initialized');
         // RequestConfiguration (child/under-age) — set BEFORE initialize if ever needed.
         AdMobService().markSdkInitialized();
+        unawaited(AdMobService().preloadAppOpenAd());
         _scheduleAdPreload();
       } else {
         debugPrint('⚠️ MobileAds init skipped — consent not granted');

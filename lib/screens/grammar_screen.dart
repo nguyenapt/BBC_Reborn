@@ -3,6 +3,7 @@ import '../models/grammar.dart';
 import '../models/episode.dart';
 import '../services/grammar_service.dart';
 import '../services/episode_cache_service.dart';
+import '../services/list_cache_policy.dart';
 import '../services/language_manager.dart';
 import '../services/episode_detail_open_helper.dart';
 import '../widgets/episode_row.dart';
@@ -27,6 +28,9 @@ class _GrammarScreenState extends State<GrammarScreen>
   final EpisodeCacheService _episodeCacheService = EpisodeCacheService();
   final LanguageManager _languageManager = LanguageManager();
   
+  Future<void>? _grammarLoad;
+  Future<void>? _egLoad;
+
   // Basic Grammar state
   List<Grammar> _grammars = [];
   bool _isLoadingGrammar = true;
@@ -89,20 +93,59 @@ class _GrammarScreenState extends State<GrammarScreen>
     }
   }
 
-  Future<void> _loadGrammars() async {
+  Future<void> _loadGrammars({bool forceRefresh = false}) {
+    final existing = _grammarLoad;
+    if (existing != null) return existing;
+    late final Future<void> run;
+    run = _loadGrammarsNow(forceRefresh: forceRefresh).whenComplete(() {
+      if (identical(_grammarLoad, run)) _grammarLoad = null;
+    });
+    _grammarLoad = run;
+    return run;
+  }
+
+  Future<void> _loadGrammarsNow({bool forceRefresh = false}) async {
+    CachedGrammarList? cached;
     try {
+      cached = await _grammarService.readCachedGrammars();
+    } catch (e) {
+      print('Grammar cache read failed: $e');
+    }
+    if (!mounted) return;
+
+    final hasCache = cached != null && cached.grammars.isNotEmpty;
+    if (hasCache) {
+      setState(() {
+        _grammars = cached!.grammars;
+        _isLoadingGrammar = false;
+        _errorGrammar = null;
+      });
+      if (!forceRefresh && ListCachePolicy.isFresh(cached.fetchedAt)) return;
+      if (forceRefresh &&
+          ListCachePolicy.isWithinForceRefreshCooldown(cached.fetchedAt)) {
+        return;
+      }
+    } else if (_grammars.isEmpty) {
       setState(() {
         _isLoadingGrammar = true;
         _errorGrammar = null;
       });
+    }
 
-      final grammars = await _grammarService.getAllGrammars();
-      
+    try {
+      final grammars = await _grammarService.getAllGrammars(forceRefresh: true);
+      if (!mounted) return;
       setState(() {
         _grammars = grammars;
         _isLoadingGrammar = false;
+        _errorGrammar = null;
       });
     } catch (e) {
+      if (!mounted) return;
+      if (_grammars.isNotEmpty) {
+        setState(() => _isLoadingGrammar = false);
+        return;
+      }
       setState(() {
         _errorGrammar = UserFacingError.message(e);
         _isLoadingGrammar = false;
@@ -110,34 +153,96 @@ class _GrammarScreenState extends State<GrammarScreen>
     }
   }
 
-  Future<void> _loadEGData() async {
-    if (_egEpisodes.isNotEmpty && _loadedYears.isNotEmpty) {
-      return; // Đã load rồi
+  Future<void> _loadEGData({bool forceRefresh = false}) {
+    final existing = _egLoad;
+    if (existing != null) return existing;
+    late final Future<void> run;
+    run = _loadEGDataNow(forceRefresh: forceRefresh).whenComplete(() {
+      if (identical(_egLoad, run)) _egLoad = null;
+    });
+    _egLoad = run;
+    return run;
+  }
+
+  Future<void> _loadEGDataNow({bool forceRefresh = false}) async {
+    final currentYear = DateTime.now().year;
+    final previousYear = currentYear - 1;
+
+    if (!forceRefresh && _egEpisodes.isNotEmpty && _loadedYears.isNotEmpty) {
+      final stamps = await Future.wait([
+        _episodeCacheService.categoryFetchedAt('EG', currentYear),
+        _episodeCacheService.categoryFetchedAt('EG', previousYear),
+      ]);
+      if (!mounted) return;
+      if (ListCachePolicy.isFreshOrUnchecked(stamps[0]) &&
+          ListCachePolicy.isFreshOrUnchecked(stamps[1])) {
+        return;
+      }
     }
 
-    setState(() {
-      _isLoadingEG = true;
-      _errorEG = null;
-    });
+    final cachedPair = await Future.wait([
+      _episodeCacheService.readCachedCategoryEpisodes('EG', currentYear),
+      _episodeCacheService.readCachedCategoryEpisodes('EG', previousYear),
+    ]);
+    if (!mounted) return;
+    final cachedEpisodes = [...cachedPair[0], ...cachedPair[1]]
+      ..sort((a, b) => b.publishedDate.compareTo(a.publishedDate));
+
+    if (cachedEpisodes.isNotEmpty) {
+      setState(() {
+        _egEpisodes = cachedEpisodes;
+        _loadedYears = [currentYear, previousYear];
+        _isLoadingEG = false;
+        _errorEG = null;
+      });
+    } else if (_egEpisodes.isEmpty) {
+      setState(() {
+        _isLoadingEG = true;
+        _errorEG = null;
+      });
+    }
+
+    final stamps = await Future.wait([
+      _episodeCacheService.categoryFetchedAt('EG', currentYear),
+      _episodeCacheService.categoryFetchedAt('EG', previousYear),
+    ]);
+    if (!mounted) return;
+    final refreshCurrent = forceRefresh
+        ? !ListCachePolicy.isWithinForceRefreshCooldown(stamps[0])
+        : !ListCachePolicy.isFresh(stamps[0]);
+    final refreshPrevious = forceRefresh
+        ? !ListCachePolicy.isWithinForceRefreshCooldown(stamps[1])
+        : !ListCachePolicy.isFresh(stamps[1]);
+    if (!refreshCurrent && !refreshPrevious && (_egEpisodes.isNotEmpty)) return;
 
     try {
-      final currentYear = DateTime.now().year;
-      final previousYear = currentYear - 1;
-      
-      // Lấy dữ liệu từ 2 năm gần nhất
-      final currentYearEpisodes = await _episodeCacheService.getCategoryEpisodes('EG', currentYear);
-      final previousYearEpisodes = await _episodeCacheService.getCategoryEpisodes('EG', previousYear);
-      
-      // Gộp episodes và sắp xếp theo publishedDate (mới nhất trước)
-      final allEpisodes = [...currentYearEpisodes, ...previousYearEpisodes];
-      allEpisodes.sort((a, b) => b.publishedDate.compareTo(a.publishedDate));
-      
+      final yearResults = await Future.wait([
+        _episodeCacheService.getCategoryEpisodes(
+          'EG',
+          currentYear,
+          forceRefresh: refreshCurrent,
+        ),
+        _episodeCacheService.getCategoryEpisodes(
+          'EG',
+          previousYear,
+          forceRefresh: refreshPrevious,
+        ),
+      ]);
+      if (!mounted) return;
+      final allEpisodes = [...yearResults[0], ...yearResults[1]]
+        ..sort((a, b) => b.publishedDate.compareTo(a.publishedDate));
       setState(() {
         _egEpisodes = allEpisodes;
         _loadedYears = [currentYear, previousYear];
         _isLoadingEG = false;
+        _errorEG = null;
       });
     } catch (e) {
+      if (!mounted) return;
+      if (_egEpisodes.isNotEmpty) {
+        setState(() => _isLoadingEG = false);
+        return;
+      }
       setState(() {
         _errorEG = UserFacingError.message(e);
         _isLoadingEG = false;
@@ -481,12 +586,7 @@ class _GrammarScreenState extends State<GrammarScreen>
     }
 
     return RefreshIndicator(
-      onRefresh: () {
-        // Reset loaded years khi refresh
-        _loadedYears = [];
-        _egEpisodes = [];
-        return _loadEGData();
-      },
+      onRefresh: () => _loadEGData(forceRefresh: true),
       child: ListView.builder(
         padding: FloatingBottomNavBar.scrollPadding(context),
         itemCount: _egEpisodes.length + 1 + (_canLoadMoreEG() ? 1 : 0) + 1, // +1 for load more button, +1 for banner ad
@@ -605,7 +705,7 @@ class _GrammarScreenState extends State<GrammarScreen>
     }
 
     return RefreshIndicator(
-      onRefresh: _loadGrammars,
+      onRefresh: () => _loadGrammars(forceRefresh: true),
       child: ListView.builder(
         padding: FloatingBottomNavBar.scrollPadding(context),
         itemCount: _grammars.length,

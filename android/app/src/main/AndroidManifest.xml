@@ -58,7 +58,7 @@
         <!-- AdMob App ID -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-2189112136936277~4661463686"/>
+            android:value="ca-app-pub-3414812429495926~1871393863"/>
             
         <!-- Media Notification Receiver -->
         <receiver

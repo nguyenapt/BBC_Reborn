@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../models/episode.dart';
 import '../utils/category_names.dart';
+import 'admob_service.dart';
 import 'image_cache_service.dart';
 
 typedef MediaActionCallback = void Function(Map<String, dynamic> data);
@@ -71,6 +72,7 @@ class NotificationService {
     }
     if (!requestIfNeeded) return false;
     if (status.isDenied || status.isLimited) {
+      AdMobService().suppressAppOpenOnNextResume();
       final result = await Permission.notification.request();
       _notificationPermissionGranted = result.isGranted;
       return result.isGranted;

@@ -7,6 +7,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config/app_update_rtdb.dart';
+import 'admob_service.dart';
 import '../models/app_update_remote_config.dart';
 
 /// Tải và đánh giá cấu hình cập nhật từ RTDB; mở store / Android in-app update.
@@ -120,6 +121,7 @@ class AppUpdateService {
     final uri = await resolveStoreUri(c, platform);
     try {
       if (await canLaunchUrl(uri)) {
+        AdMobService().suppressAppOpenOnNextResume();
         await launchUrl(uri, mode: LaunchMode.externalApplication);
       }
     } catch (e) {
@@ -135,6 +137,7 @@ class AppUpdateService {
     try {
       final info = await InAppUpdate.checkForUpdate();
       if (info.updateAvailability == UpdateAvailability.updateAvailable) {
+        AdMobService().suppressAppOpenOnNextResume();
         final result = await InAppUpdate.performImmediateUpdate();
         return result == AppUpdateResult.success;
       }
