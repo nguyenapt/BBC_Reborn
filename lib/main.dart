@@ -30,6 +30,7 @@ import 'services/push_notification_service.dart';
 import 'firebase_options.dart';
 import 'widgets/app_update_prompt.dart';
 import 'theme/app_theme.dart';
+import 'utils/responsive_layout.dart';
 import 'widgets/floating_bottom_nav_bar.dart';
 
 void main() async {
@@ -341,6 +342,93 @@ class _BBCLearningAppStatefulState extends State<BBCLearningAppStateful>
   @override
   Widget build(BuildContext context) {
     final languageManager = LanguageManager();
+    final useSideRail =
+        MediaQuery.sizeOf(context).width >= ResponsiveLayout.expandedMin;
+    final destinations = <FloatingNavDestination>[
+      FloatingNavDestination(
+        icon: Icons.home_outlined,
+        selectedIcon: Icons.home_rounded,
+        label: languageManager.getText('home'),
+      ),
+      FloatingNavDestination(
+        icon: Icons.list_outlined,
+        selectedIcon: Icons.list_rounded,
+        label: languageManager.getText('categories'),
+      ),
+      FloatingNavDestination(
+        icon: Icons.favorite_border_rounded,
+        selectedIcon: Icons.favorite_rounded,
+        label: languageManager.getText('myLearning'),
+      ),
+      FloatingNavDestination(
+        icon: Icons.menu_book_outlined,
+        selectedIcon: Icons.menu_book_rounded,
+        label: languageManager.getText('grammar'),
+      ),
+      FloatingNavDestination(
+        icon: Icons.settings_outlined,
+        selectedIcon: Icons.settings_rounded,
+        label: languageManager.getText('settings'),
+      ),
+    ];
+    void selectPage(int index) {
+      setState(() {
+        currentPageIndex = index;
+      });
+    }
+
+    final page = <Widget>[
+      HomePage(
+        onNavigateToCategory: navigateToCategoriesWithTab,
+        onNavigateToGrammar: navigateToGrammarWithTab,
+        onNavigateToMyHubDailyGoal: navigateToMyHubDailyGoal,
+      ),
+      Builder(
+        builder: (context) {
+          if (categoriesInitialTab != null) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) {
+                setState(() {
+                  categoriesInitialTab = null;
+                });
+              }
+            });
+          }
+          return CategoriesScreen(initialTab: categoriesInitialTab);
+        },
+      ),
+      Builder(
+        builder: (context) {
+          final scrollToDailyGoal = scrollMyHubToDailyGoal;
+          if (scrollToDailyGoal) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) {
+                setState(() {
+                  scrollMyHubToDailyGoal = false;
+                });
+              }
+            });
+          }
+          return MyLearningScreen(scrollToDailyGoal: scrollToDailyGoal);
+        },
+      ),
+      Builder(
+        builder: (context) {
+          if (grammarInitialTab != null) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) {
+                setState(() {
+                  grammarInitialTab = null;
+                });
+              }
+            });
+          }
+          return GrammarScreen(initialTab: grammarInitialTab);
+        },
+      ),
+      const SettingsScreen(),
+    ][currentPageIndex];
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
@@ -354,106 +442,39 @@ class _BBCLearningAppStatefulState extends State<BBCLearningAppStateful>
       child: Scaffold(
         // Stack overlay: content full-screen, navbar float trên — vùng quanh pill
         // hiện nền của tab (trắng ở Categories), không còn dải #F7FAFF của shell.
-        body: Stack(
-          children: [
-            Positioned.fill(
-              child: <Widget>[
-                HomePage(
-                  onNavigateToCategory: navigateToCategoriesWithTab,
-                  onNavigateToGrammar: navigateToGrammarWithTab,
-                  onNavigateToMyHubDailyGoal: navigateToMyHubDailyGoal,
-                ),
-                Builder(
-                  builder: (context) {
-                    if (categoriesInitialTab != null) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) {
-                          setState(() {
-                            categoriesInitialTab = null;
-                          });
-                        }
-                      });
-                    }
-                    return CategoriesScreen(initialTab: categoriesInitialTab);
-                  },
-                ),
-                Builder(
-                  builder: (context) {
-                    final scrollToDailyGoal = scrollMyHubToDailyGoal;
-                    if (scrollToDailyGoal) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) {
-                          setState(() {
-                            scrollMyHubToDailyGoal = false;
-                          });
-                        }
-                      });
-                    }
-                    return MyLearningScreen(scrollToDailyGoal: scrollToDailyGoal);
-                  },
-                ),
-                Builder(
-                  builder: (context) {
-                    if (grammarInitialTab != null) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) {
-                          setState(() {
-                            grammarInitialTab = null;
-                          });
-                        }
-                      });
-                    }
-                    return GrammarScreen(initialTab: grammarInitialTab);
-                  },
-                ),
-                const SettingsScreen(),
-              ][currentPageIndex],
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: SafeArea(
-                top: false,
-                child: FloatingBottomNavBar(
-                  selectedIndex: currentPageIndex,
-                  onDestinationSelected: (int index) {
-                    setState(() {
-                      currentPageIndex = index;
-                    });
-                  },
-                  destinations: [
-                    FloatingNavDestination(
-                      icon: Icons.home_outlined,
-                      selectedIcon: Icons.home_rounded,
-                      label: languageManager.getText('home'),
+        body: useSideRail
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SafeArea(
+                    right: false,
+                    child: FloatingSideNavRail(
+                      selectedIndex: currentPageIndex,
+                      onDestinationSelected: selectPage,
+                      destinations: destinations,
                     ),
-                    FloatingNavDestination(
-                      icon: Icons.list_outlined,
-                      selectedIcon: Icons.list_rounded,
-                      label: languageManager.getText('categories'),
+                  ),
+                  Expanded(child: page),
+                ],
+              )
+            : Stack(
+                children: [
+                  Positioned.fill(child: page),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: SafeArea(
+                      top: false,
+                      child: FloatingBottomNavBar(
+                        selectedIndex: currentPageIndex,
+                        onDestinationSelected: selectPage,
+                        destinations: destinations,
+                      ),
                     ),
-                    FloatingNavDestination(
-                      icon: Icons.favorite_border_rounded,
-                      selectedIcon: Icons.favorite_rounded,
-                      label: languageManager.getText('myLearning'),
-                    ),
-                    FloatingNavDestination(
-                      icon: Icons.menu_book_outlined,
-                      selectedIcon: Icons.menu_book_rounded,
-                      label: languageManager.getText('grammar'),
-                    ),
-                    FloatingNavDestination(
-                      icon: Icons.settings_outlined,
-                      selectedIcon: Icons.settings_rounded,
-                      label: languageManager.getText('settings'),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ),
-          ],
-        ),
       ),
     );
   }

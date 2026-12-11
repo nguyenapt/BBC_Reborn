@@ -6,8 +6,8 @@ import '../services/episode_cache_service.dart';
 import '../services/list_cache_policy.dart';
 import '../services/language_manager.dart';
 import '../services/episode_detail_open_helper.dart';
+import '../widgets/adaptive_episode_feed.dart';
 import '../widgets/episode_row.dart';
-import '../widgets/banner_ad_widget.dart';
 import '../widgets/floating_bottom_nav_bar.dart';
 import '../utils/user_facing_error.dart';
 import 'grammar_detail_screen.dart';
@@ -585,55 +585,35 @@ class _GrammarScreenState extends State<GrammarScreen>
       );
     }
 
-    return RefreshIndicator(
+    return AdaptiveEpisodeFeed(
+      episodes: _egEpisodes,
       onRefresh: () => _loadEGData(forceRefresh: true),
-      child: ListView.builder(
-        padding: FloatingBottomNavBar.scrollPadding(context),
-        itemCount: _egEpisodes.length + 1 + (_canLoadMoreEG() ? 1 : 0) + 1, // +1 for load more button, +1 for banner ad
-        itemBuilder: (context, index) {
-          // Load More button (trước banner ad)
-          if (_canLoadMoreEG() && index == _egEpisodes.length) {
-            return Container(
+      padding: FloatingBottomNavBar.scrollPadding(context),
+      itemGap: 8,
+      loadMore: _canLoadMoreEG()
+          ? Container(
               margin: const EdgeInsets.symmetric(vertical: 8),
               child: _loadingMoreEG
-                  ? Center(
+                  ? const Center(
                       child: Padding(
-                        padding: const EdgeInsets.all(16),
+                        padding: EdgeInsets.all(16),
                         child: CircularProgressIndicator(),
                       ),
                     )
                   : ElevatedButton(
                       onPressed: _loadMoreEGYears,
-                      child: Text(_languageManager.getText('loadMore') ?? 'Load More'),
+                      child: Text(_languageManager.getText('loadMore')),
                     ),
-            );
-          }
-
-          // Banner Ad (sau load more button hoặc sau episodes)
-          final bannerAdIndex = _canLoadMoreEG() ? _egEpisodes.length + 1 : _egEpisodes.length;
-          if (index == bannerAdIndex) {
-            return const BannerAdWidget();
-          }
-
-          // Episode row - chỉ xử lý nếu index trong phạm vi episodes
-          if (index >= 0 && index < _egEpisodes.length) {
-            final episode = _egEpisodes[index];
-            final isLatest = index == 0; // Episode đầu tiên là mới nhất
-            return Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: EpisodeRow(
-                episode: episode,
-                onTap: () => _navigateToEpisodeDetail(episode),
-                languageManager: _languageManager,
-                isLatest: isLatest,
-              ),
-            );
-          }
-
-          // Fallback - không nên xảy ra
-          return const SizedBox.shrink();
-        },
-      ),
+            )
+          : null,
+      itemBuilder: (episode, {required bool isLatest}) {
+        return EpisodeRow(
+          episode: episode,
+          onTap: () => _navigateToEpisodeDetail(episode),
+          languageManager: _languageManager,
+          isLatest: isLatest,
+        );
+      },
     );
   }
 

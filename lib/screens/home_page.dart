@@ -23,6 +23,7 @@ import '../widgets/streak_widget.dart';
 import '../widgets/daily_goal_widget.dart';
 import '../widgets/other_programs_category_widget.dart';
 import '../utils/category_names.dart';
+import '../utils/responsive_layout.dart';
 import '../utils/user_facing_error.dart';
 import 'categories_screen.dart';
 import 'grammar_screen.dart';
@@ -818,56 +819,62 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(height: 12),
           LayoutBuilder(
             builder: (context, constraints) {
-              final cardWidth = (constraints.maxWidth - 12) / 2;
+              const gap = ResponsiveLayout.homeCategoryCardGap;
+              final columns = ResponsiveLayout.homeCategoryColumnCount(
+                constraints.maxWidth,
+              );
+              final cellWidth = columns <= 1
+                  ? constraints.maxWidth
+                  : (constraints.maxWidth - gap * (columns - 1)) / columns;
+              final spanLast = columns == 2;
+              final cards = <({String letter, String title, String subtitle, String tab})>[
+                (
+                  letter: '6',
+                  title: _languageManager.getText('categorySixMinutes'),
+                  subtitle: _languageManager.getText('categoryConversation'),
+                  tab: '6M',
+                ),
+                (
+                  letter: 'T',
+                  title: _languageManager.getText('categoryTheEnglish'),
+                  subtitle: _languageManager.getText('categoryWeSpeak'),
+                  tab: 'TEWS',
+                ),
+                (
+                  letter: 'R',
+                  title: _languageManager.getText('categoryRealEasy'),
+                  subtitle: _languageManager.getText('categoryEnglish'),
+                  tab: 'REE',
+                ),
+                (
+                  letter: 'E',
+                  title: _languageManager.getText('categoryEnglish'),
+                  subtitle: _languageManager.getText('categoryGrammar'),
+                  tab: 'EG',
+                ),
+                (
+                  letter: 'A',
+                  title: 'Another',
+                  subtitle: 'Series',
+                  tab: 'AS',
+                ),
+              ];
               return Wrap(
-                spacing: 12,
-                runSpacing: 12,
+                spacing: gap,
+                runSpacing: gap,
                 children: [
-                  _buildCategoryCard(
-                    width: cardWidth,
-                    letter: '6',
-                    title: _languageManager.getText('categorySixMinutes'),
-                    subtitle: _languageManager.getText('categoryConversation'),
-                    color: cardColor,
-                    badgeColor: theme.colorScheme.primary,
-                    onTap: () => _navigateToCategory('6M'),
-                  ),
-                  _buildCategoryCard(
-                    width: cardWidth,
-                    letter: 'T',
-                    title: _languageManager.getText('categoryTheEnglish'),
-                    subtitle: _languageManager.getText('categoryWeSpeak'),
-                    color: cardColor,
-                    badgeColor: theme.colorScheme.primary,
-                    onTap: () => _navigateToCategory('TEWS'),
-                  ),
-                  _buildCategoryCard(
-                    width: cardWidth,
-                    letter: 'R',
-                    title: _languageManager.getText('categoryRealEasy'),
-                    subtitle: _languageManager.getText('categoryEnglish'),
-                    color: cardColor,
-                    badgeColor: theme.colorScheme.primary,
-                    onTap: () => _navigateToCategory('REE'),
-                  ),
-                  _buildCategoryCard(
-                    width: cardWidth,
-                    letter: 'E',
-                    title: _languageManager.getText('categoryEnglish'),
-                    subtitle: _languageManager.getText('categoryGrammar'),
-                    color: cardColor,
-                    badgeColor: theme.colorScheme.primary,
-                    onTap: () => _navigateToCategory('EG'),
-                  ),
-                  _buildCategoryCard(
-                    width: constraints.maxWidth,
-                    letter: 'A',
-                    title: 'Another',
-                    subtitle: 'Series',
-                    color: cardColor,
-                    badgeColor: theme.colorScheme.primary,
-                    onTap: () => _navigateToCategory('AS'),
-                  ),
+                  for (var i = 0; i < cards.length; i++)
+                    _buildCategoryCard(
+                      width: spanLast && i == cards.length - 1
+                          ? constraints.maxWidth
+                          : cellWidth,
+                      letter: cards[i].letter,
+                      title: cards[i].title,
+                      subtitle: cards[i].subtitle,
+                      color: cardColor,
+                      badgeColor: theme.colorScheme.primary,
+                      onTap: () => _navigateToCategory(cards[i].tab),
+                    ),
                 ],
               );
             },

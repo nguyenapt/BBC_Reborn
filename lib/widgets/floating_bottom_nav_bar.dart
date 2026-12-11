@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../utils/responsive_layout.dart';
+
 /// Destination for [FloatingBottomNavBar].
 class FloatingNavDestination {
   final IconData icon;
@@ -26,8 +28,12 @@ class FloatingBottomNavBar extends StatelessWidget {
   static const double _labelHeight = 12;
 
   /// Chiều cao vùng navbar overlay (để pad nội dung scroll nếu cần).
+  /// Từ 840dp thanh này không hiện, nên chỉ chừa safe area.
   static double bottomInset(BuildContext context) {
     final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
+    if (MediaQuery.sizeOf(context).width >= ResponsiveLayout.expandedMin) {
+      return safeBottom;
+    }
     return _outerMarginBottom +
         _barVerticalPadding * 2 +
         _itemVerticalPadding * 2 +
@@ -171,6 +177,59 @@ class _NavItem extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Cột điều hướng bên trái khi bề ngang từ 840dp. Cùng năm mục với thanh dưới.
+class FloatingSideNavRail extends StatelessWidget {
+  final int selectedIndex;
+  final ValueChanged<int> onDestinationSelected;
+  final List<FloatingNavDestination> destinations;
+
+  const FloatingSideNavRail({
+    super.key,
+    required this.selectedIndex,
+    required this.onDestinationSelected,
+    required this.destinations,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Container(
+      width: 108,
+      decoration: BoxDecoration(
+        color: colorScheme.surface,
+        border: Border(
+          right: BorderSide(
+            color: colorScheme.outlineVariant.withValues(alpha: 0.6),
+          ),
+        ),
+      ),
+      child: ListView(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+        children: List.generate(destinations.length, (index) {
+          final dest = destinations[index];
+          final active = index == selectedIndex;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: _NavItem(
+              icon: active ? dest.selectedIcon : dest.icon,
+              label: dest.label,
+              active: active,
+              activeBackground: colorScheme.primary.withValues(
+                alpha: isDark ? 0.22 : 0.14,
+              ),
+              activeColor: colorScheme.onSurface,
+              inactiveColor: colorScheme.onSurface.withValues(alpha: 0.55),
+              onTap: () => onDestinationSelected(index),
+            ),
+          );
+        }),
       ),
     );
   }

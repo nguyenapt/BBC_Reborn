@@ -6,8 +6,8 @@ import '../services/list_cache_policy.dart';
 import '../services/language_manager.dart';
 import '../services/learning_progress_service.dart';
 import '../services/episode_detail_open_helper.dart';
+import '../widgets/adaptive_episode_feed.dart';
 import '../widgets/episode_row.dart';
-import '../widgets/banner_ad_widget.dart';
 import '../widgets/floating_bottom_nav_bar.dart';
 import '../widgets/other_programs_category_widget.dart';
 import '../utils/category_names.dart';
@@ -507,7 +507,7 @@ class _CategoriesScreenState extends State<CategoriesScreen>
               // Custom Header
               _buildHeader(),
 
-              const SizedBox(height: 16),
+              const SizedBox(height: 6),
               
               // TabBar với shadow
               _buildTabBar(),
@@ -546,10 +546,10 @@ class _CategoriesScreenState extends State<CategoriesScreen>
         ],
       ),
       padding: EdgeInsets.only(
-        top: MediaQuery.of(context).padding.top + 16,
+        top: MediaQuery.of(context).padding.top + 8,
         left: 16,
         right: 16,
-        bottom: 16,
+        bottom: 8,
       ),
       child: Row(
         children: [         
@@ -761,20 +761,23 @@ class _CategoriesScreenState extends State<CategoriesScreen>
       );
     }
 
-    return RefreshIndicator(
+    return AdaptiveEpisodeFeed(
+      episodes: episodes,
       onRefresh: () => _loadCategoryData(category, forceRefresh: true),
-      child: ListView.builder(
-        padding: FloatingBottomNavBar.scrollPadding(context),
-        itemCount: episodes.length + 1 + (_canLoadMore(category) ? 1 : 0) + 1, // +1 for load more button, +1 for banner ad
-        itemBuilder: (context, index) {
-          // Load More button (trước banner ad)
-          if (_canLoadMore(category) && index == episodes.length) {
-            return Container(
+      padding: FloatingBottomNavBar.scrollPadding(
+        context,
+        left: 6,
+        top: 4,
+        right: 6,
+      ),
+      itemGap: 4,
+      loadMore: _canLoadMore(category)
+          ? Container(
               margin: const EdgeInsets.symmetric(vertical: 8),
               child: _loadingMoreStates[category] == true
-                  ? Center(
+                  ? const Center(
                       child: Padding(
-                        padding: const EdgeInsets.all(16),
+                        padding: EdgeInsets.all(16),
                         child: CircularProgressIndicator(),
                       ),
                     )
@@ -782,34 +785,18 @@ class _CategoriesScreenState extends State<CategoriesScreen>
                       onPressed: () => _loadMoreYears(category),
                       child: Text(_languageManager.getText('loadMore')),
                     ),
-            );
-          }
-          
-          // Banner ad ở cuối danh sách
-          final bannerAdIndex = _canLoadMore(category) ? episodes.length + 1 : episodes.length;
-          if (index == bannerAdIndex) {
-            return const BannerAdWidget();
-          }
-          
-          if (index >= 0 && index < episodes.length) {
-            final episode = episodes[index];
-            final isLatest = index == 0; // Episode đầu tiên là mới nhất
-            return Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: EpisodeRow(
-                episode: episode,
-                onTap: () => _navigateToEpisodeDetail(episode),
-                languageManager: _languageManager,
-                isLatest: isLatest,
-                learningProgress: _learningProgress.getProgressForEpisode(episode),
-              ),
-            );
-          }
-          
-          // Fallback - không nên xảy ra
-          return const SizedBox.shrink();
-        },
-      ),
+            )
+          : null,
+      itemBuilder: (episode, {required bool isLatest}) {
+        return EpisodeRow(
+          cardMargin: const EdgeInsets.symmetric(vertical: 2),
+          episode: episode,
+          onTap: () => _navigateToEpisodeDetail(episode),
+          languageManager: _languageManager,
+          isLatest: isLatest,
+          learningProgress: _learningProgress.getProgressForEpisode(episode),
+        );
+      },
     );
   }
 
@@ -934,13 +921,8 @@ class _CategoriesScreenState extends State<CategoriesScreen>
           right: 0,
           bottom: 8,
         ),
-        itemCount: subs.length + 1, // +1 for banner ad
+        itemCount: subs.length,
         itemBuilder: (context, index) {
-          // Banner ad ở cuối
-          if (index == subs.length) {
-            return const BannerAdWidget();
-          }
-
           final sub = subs[index];
           final episodes = _anotherSeriesData[sub] ?? [];
           final fixedSlots =

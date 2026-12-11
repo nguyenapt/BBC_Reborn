@@ -12,6 +12,7 @@ class EpisodeRow extends StatelessWidget {
   final LanguageManager languageManager;
   final bool isLatest; // Flag để xác định episode mới nhất
   final EpisodeLearningProgress? learningProgress;
+  final EdgeInsetsGeometry? cardMargin;
   const EpisodeRow({
     super.key,
     required this.episode,
@@ -19,13 +20,14 @@ class EpisodeRow extends StatelessWidget {
     required this.languageManager,
     this.isLatest = false,
     this.learningProgress,
+    this.cardMargin,
   });
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return Card(
-      //margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+      margin: cardMargin,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
